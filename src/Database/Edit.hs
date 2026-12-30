@@ -60,6 +60,8 @@ module Database.Edit (
     writeActivities,
     judgeWrite,
     JudgedWrite (..),
+    RecipesSent (..),
+    writeRecipes,
     EditReport (..),
     editExchanges,
     editActivities,
@@ -136,7 +138,7 @@ import Database.Author (
     validateRecorded,
     withProducts,
  )
-import Database.Block (MadeBy (..), ResolvedRow (..), Row (..), blockProducts, heldRows, listed, madeByModel, madeProcesses, partOfWhole, processName, productKey, productName, refuseMade, resolveRow, rowActivity, rowActivityId, rowProducts, rowText, undividable, writtenOf, writtenRow)
+import Database.Block (MadeBy (..), ResolvedRow (..), Row (..), askedFor, blockProducts, heldRows, listed, madeByModel, madeProcesses, partOfWhole, processName, productKey, productName, refuseMade, resolveRow, rowActivity, rowActivityId, rowProducts, rowText, undividable, writtenOf, writtenRow)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
@@ -192,7 +194,9 @@ import Database.Manager (
     uploadMetaToConfig,
     withReservedName,
  )
-import Database.Rebuild (processKey, resolveProcess)
+import Database.Rebuild (RecipesWritten, processKey, resolveProcess)
+import Database.RecipeFile (FileName, Variant)
+import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesReport (..), WriteContext (..), planRecipes)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -211,6 +215,7 @@ import Types (
     BiosphereFlow (..),
     Block (..),
     ClassificationFilter,
+    CrossDBLink (..),
     Database (..),
     Exchange,
     FileReading (..),
@@ -231,6 +236,7 @@ import Types (
     flowSubcompartment,
     getActivity,
     initializeRuntimeFields,
+    madeVariants,
     modelOf,
     noQualityRating,
     nonPlainExchanges,
@@ -1176,6 +1182,50 @@ writeThrough mutate manager dbName stated verb authored =
             WholeRow _ _ -> Just (SeveralWritten (rowText row) (productsIn row))
             ProcessRow _ _ -> Nothing
 
+-- | The files of a process model as a person sends them, 'Nothing' for one to remove, and what they say of the change.
+data RecipesSent = RecipesSent
+    { stStated :: !Stated
+    , stFiles :: !(M.Map FileName (Maybe Text))
+    }
+
+{- | Write files of a process model into a database, and compute its processes
+again. The database is read once its name is reserved: the write records every
+process the model makes, and would forget those that another write adds
+meanwhile. A write that changes nothing leaves the journal as it is.
+-}
+writeRecipes :: DatabaseManager -> Text -> Origin -> RecipesSent -> IO (Either WriteRefusal RecipesReport)
+writeRecipes manager dbName origin sent =
+    withReservedName manager dbName (first WriteFailed <$> notAlreadyRunning manager dbName) $ \() ->
+        getDatabase manager dbName >>= \case
+            Nothing -> pure (Left (NotLoaded dbName))
+            Just loaded
+                | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
+                | otherwise -> do
+                    given <- writeContext manager (ldDatabase loaded)
+                    either (pure . Left . Malformed . NE.toList) commit (planRecipes given (stFiles sent))
+  where
+    commit :: RecipePlan -> IO (Either WriteRefusal RecipesReport)
+    commit plan = bimap WriteFailed (told (plReport plan)) <$> maybe (pure (Right [])) record (plWritten plan)
+
+    record :: RecipesWritten -> IO (Either Text [Text])
+    record written = fmap moWarnings <$> mutateReserved manager dbName origin (pure (Change (stStated sent) (RecipesChanged written)))
+
+    told :: RecipesReport -> [Text] -> RecipesReport
+    told report warnings = report{rtWarnings = rtWarnings report <> warnings}
+
+-- | What a model written in this database can buy from: itself, and those of the loaded databases it draws suppliers from.
+writeContext :: DatabaseManager -> Database -> IO WriteContext
+writeContext manager db = do
+    -- Read together: a database is published with the index that links to it.
+    (loadedDbs, indexedDbs) <- atomically ((,) <$> readTVar (dmLoadedDbs manager) <*> readTVar (dmIndexedDbs manager))
+    units <- getMergedUnitConfig manager
+    pure
+        WriteContext
+            { wcDatabase = db
+            , wcBackgrounds = [Background{bgIndex = index, bgDatabase = ldDatabase loaded} | name <- dbDependsOn db, Just loaded <- [M.lookup name loadedDbs], Just index <- [M.lookup name indexedDbs]]
+            , wcUnits = units
+            }
+
 -- | A batch judged and not yet written: what it was judged in, the rows it writes, their warnings, and the operation the journal records.
 data JudgedWrite = JudgedWrite
     { jwContext :: AuthorContext
@@ -1916,20 +1966,22 @@ mutateUploadedDatabase ::
     Origin ->
     NonEmpty Change ->
     IO (Either Text MutationOutcome)
-mutateUploadedDatabase manager dbName origin changes = do
-    -- Two concurrent edits of the same database would each apply to the value
-    -- the other started from, and both would land in the journal. Reserve the
-    -- name (the same reservation copy and staging use) and refuse the second
-    -- rather than queue it: edits are interactive and rare.
-    withReservedName manager dbName notAlreadyRunning $ \() ->
+mutateUploadedDatabase manager dbName origin changes =
+    withReservedName manager dbName (notAlreadyRunning manager dbName) $ \() ->
         mutateReserved manager dbName origin changes
-  where
-    notAlreadyRunning = do
-        staging <- readTVar (dmStagingDbs manager)
-        pure $
-            if S.member dbName staging
-                then Left ("An edit of " <> dbName <> " is already in progress. Retry when it finishes.")
-                else Right ()
+
+{- | Two concurrent edits of the same database would each apply to the value the
+other started from, and both would land in the journal. An edit reserves the
+name (the same reservation copy and staging use), and the second is refused
+rather than queued: edits are interactive and rare.
+-}
+notAlreadyRunning :: DatabaseManager -> Text -> STM (Either Text ())
+notAlreadyRunning manager dbName = do
+    staging <- readTVar (dmStagingDbs manager)
+    pure $
+        if S.member dbName staging
+            then Left ("An edit of " <> dbName <> " is already in progress. Retry when it finishes.")
+            else Right ()
 
 {- | The mutation proper. The caller holds the 'dmStagingDbs' reservation.
 Several changes are applied, recorded and committed as one, and the database
@@ -1974,24 +2026,35 @@ with the delete path, which has the same reason: rebuilding renumbers every
 process, and a dependent's cross-database links would then resolve elsewhere
 or drop silently at solve time. A child divided from this database depends on
 it too: it would keep the shares the edit changed until it is loaded again.
+
+What a dependent buys from the model is named here: once it is unloaded, nothing
+tells the person that a variant they remove was bought.
 -}
 guardDependents :: M.Map Text DatabaseConfig -> Text -> M.Map Text LoadedDatabase -> Either Text ()
-guardDependents configs dbName loadedDbs = case dependents of
-    [] -> Right ()
-    names ->
+guardDependents configs dbName loadedDbs
+    | M.null dependents = Right ()
+    | otherwise =
         Left $
             "Cannot edit "
                 <> dbName
                 <> ": still required by "
-                <> T.intercalate ", " names
+                <> T.intercalate ", " (M.keys dependents)
                 <> ". Unload dependents first."
+                <> M.foldMapWithKey fromTheModel dependents
   where
-    dependents =
-        [ name
-        | (name, ld) <- M.toList loadedDbs
-        , name /= dbName
-        , dbName `elem` dbDependsOn (ldDatabase ld) || parentOf configs (ldConfig ld) == Just dbName
-        ]
+    dependents :: M.Map Text LoadedDatabase
+    dependents = M.filterWithKey (\name ld -> name /= dbName && (dbName `elem` dbDependsOn (ldDatabase ld) || parentOf configs (ldConfig ld) == Just dbName)) loadedDbs
+
+    fromTheModel :: Text -> LoadedDatabase -> Text
+    fromTheModel name dependent = case [askedFor variant | (variant, ref) <- made, ref `S.member` bought] of
+        [] -> ""
+        variants -> " " <> name <> " buys from " <> listed variants <> "."
+      where
+        bought :: S.Set ProcessRef
+        bought = S.fromList [ProcessRef (cdlSupplierActUUID link) (cdlSupplierProdUUID link) | link <- dbCrossDBLinks (ldDatabase dependent), cdlSourceDatabase link == dbName]
+
+    made :: [(Variant, ProcessRef)]
+    made = foldMap (madeVariants . dbRecipes . ldDatabase) (M.lookup dbName loadedDbs)
 
 {- | Install the edited database: rebuilt runtime indexes, a fresh solver, the
 registry swap, and - for a database that has a journal - a matrix cache the

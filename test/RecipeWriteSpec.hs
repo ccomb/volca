@@ -6,6 +6,7 @@ database it gives.
 module RecipeWriteSpec (spec) where
 
 import Control.Monad (void)
+import Data.Bifunctor (first)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -14,16 +15,24 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import System.Directory (createDirectory, removeFile)
+import System.FilePath ((</>))
 import Test.Hspec
 
 import CrossDBRegionalLCIAFixture (mkUUID)
-import Database.Author (AuthoredActivity (..), AuthoredProducts (..), ResolvedInsert (..), authoredBioFlowUUID, editingContext, validateAuthored)
+import Data.JournalFile (noOrigin)
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ResolvedInsert (..), authoredBioFlowUUID, editingContext, validateAuthored)
 import Database.Block (productKey, rowProducts)
+import Database.Edit (RecipesSent (..), WriteRefusal, WriteVerb (..), createDatabase, refusalMessage, writeActivities, writeRecipes)
+import Database.Journal (journalPath, nothingStated, readJournal)
 import Database.Line (Quantity (..), productFlowOf, productLine, recorded, supplierLine)
+import Database.Loader (lostDemands)
+import Database.Manager (DatabaseManager, DependencyEdit (..), addDependencyToStaged, finalizeDatabase, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), applyRecipes, insertActivities)
 import Database.Recipe (Blocking (..), Uncounted (..))
 import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierHome (..), SupplierKey, Variant (..), bookTexts, readBook)
 import Database.RecipeWrite
+import Database.UploadedDatabase (getDatabaseUploadsDir)
 import RecipeFixture
 import SubstanceRegistry (readCas)
 import TestHelpers (mkActivity)
@@ -34,6 +43,7 @@ spec :: Spec
 spec = describe "RecipeWrite" $ do
     fillBookSpec
     planRecipesSpec
+    writeRecipesSpec
     describe "applyRecipes" $ do
         it "gives an empty database the processes of the model, with all they need" $ do
             db <- built (applyRecipes (judgedIn emptyDb) firstWrite)
@@ -564,6 +574,167 @@ planRecipesSpec = do
       where
         kilogram :: Quantity
         kilogram = Quantity 1 (maybe (unitIdOf "kg") tfUnitId (M.lookup (prProduct supplier) (dbTechFlows db))) Nothing
+
+writeRecipesSpec :: Spec
+writeRecipesSpec = describe "writeRecipes" $ do
+    it "puts the model in the database, and its journal gives it back" $
+        withEmptyModel $ \manager -> do
+            told <- writing manager sentFiles
+            rtMade told `shouldBe` M.fromList mintedMade
+            live <- heldModel manager
+            keysOf live `shouldBe` S.fromList (map snd mintedMade)
+            suppliedBy live `shouldBe` S.singleton "background"
+            reloaded manager >>= (`shouldBeAs` live)
+
+    it "gives the same processes back after a name was corrected" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            told <- writing manager corrected
+            M.keys (rtRemoved told) `shouldBe` [Variant "farm" "IN organic", Variant "farm" "TR conventional"]
+            live <- heldModel manager
+            reloaded manager >>= (`shouldBeAs` live)
+
+    it "gives them back too when a process was written by hand in between" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            byHand <- writeActivities manager "model" noOrigin nothingStated CreateActivities [weaving "Weaving" (minted "ginning" "IN organic")]
+            first refusalMessage (void byHand) `shouldBe` Right ()
+            _ <- writing manager corrected
+            live <- heldModel manager
+            S.size (keysOf live) `shouldBe` 4
+            reloaded manager >>= (`shouldBeAs` live)
+
+    it "moves the model to another release of the database it buys from, before the first one goes" $
+        withEmptyModel $ \manager -> do
+            before <- rtMade <$> writing manager sentFiles
+            selling manager "release-2" laterBackground
+            (void <$> addDependencyToStaged manager (DependencyEdit "model" "release-2")) `shouldReturn` Right ()
+            (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+            moved <- writing manager (M.singleton "suppliers.csv" (T.replace "background" "release-2" (fileOf "suppliers.csv" sentFiles)))
+            map chDatabase (rtChanged moved) `shouldBe` replicate 6 (Just "release-2")
+            withoutBackground manager
+            db <- reloaded manager
+            keysOf db `shouldBe` S.fromList (M.elems before)
+            suppliedBy db `shouldBe` S.singleton "release-2"
+            lostDemands db `shouldBe` []
+
+    it "moves it once the first one is gone: the rows were lost, and none is any more" $
+        withEmptyModel $ \manager -> do
+            before <- rtMade <$> writing manager sentFiles
+            withoutBackground manager
+            length . lostDemands <$> heldModel manager `shouldReturn` 4
+            selling manager "release-2" laterBackground
+            (void <$> addDependencyToStaged manager (DependencyEdit "model" "release-2")) `shouldReturn` Right ()
+            (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+            told <- writing manager (M.singleton "suppliers.csv" (T.replace "background" "release-2" (fileOf "suppliers.csv" sentFiles)))
+            (rtLost told, rtRemoved told) `shouldBe` ([], M.empty)
+            db <- reloaded manager
+            keysOf db `shouldBe` S.fromList (M.elems before)
+            lostDemands db `shouldBe` []
+
+    it "refuses a second write while the first one holds the name, and keeps what each made" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            during <- withReservedName manager "model" (pure (Right ())) (\() -> Right <$> sending manager (coldStore "grid_in"))
+            either (fail . T.unpack) (`refusedWith` "An edit of model is already in progress. Retry when it finishes.") during
+            _ <- writing manager (changed "chain.csv" "210,,25" "210,0,25" chainFiles)
+            _ <- writing manager (coldStore "grid_in")
+            M.map M.keys . rsMade . dbRecipes <$> heldModel manager `shouldReturn` M.fromList [("farm", ["IN organic", "TR conventional"]), ("ginning", ["IN organic", "TR conventional"]), ("store", ["north"])]
+
+    it "refuses a database that is not there, and one that the engine only reads" $
+        withEmptyModel $ \manager -> do
+            nowhere <- writeRecipes manager "nowhere" noOrigin (sent sentFiles)
+            nowhere `refusedWith` "Database not loaded: nowhere"
+            shared <- writeRecipes manager "background" noOrigin (sent sentFiles)
+            either (T.isPrefixOf "background is a database this engine reads from its configuration" . refusalMessage) (const False) shared `shouldBe` True
+
+    it "says everything that refuses the files, and writes nothing" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            refused <- sending manager (changed "chain.csv" "IN,1700" "IN," chainFiles)
+            refused `refusedWith` "chain.csv, IN organic: yield is empty. What is already made would be lost: the recipe farm for IN organic and the recipe ginning for IN organic"
+            bookTexts . rsBook . dbRecipes <$> heldModel manager `shouldReturn` chainFiles
+
+    it "is refused while a database that buys from it is loaded, and says what that one buys" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            (void <$> createDatabase manager "study" ["model"]) `shouldReturn` Right ()
+            bought <- writeActivities manager "study" noOrigin nothingStated CreateActivities [weaving "Weaving" (minted "ginning" "IN organic")]
+            first refusalMessage (void bought) `shouldBe` Right ()
+            refused <- sending manager (changed "chain.csv" "210,,25" "210,0,25" chainFiles)
+            refused `refusedWith` stillBought
+            byHand <- writeActivities manager "model" noOrigin nothingStated CreateActivities [weaving "Spinning" (minted "ginning" "IN organic")]
+            first refusalMessage (void byHand) `shouldBe` Left stillBought
+
+    it "leaves the database as it is when its journal cannot be written" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            before <- heldModel manager
+            home <- modelHome
+            removeFile (journalPath home)
+            createDirectory (journalPath home)
+            refused <- sending manager (changed "chain.csv" "210,,25" "210,0,25" chainFiles)
+            void (first refusalMessage refused) `shouldSatisfy` either (T.isInfixOf "journal") (const False)
+            heldModel manager >>= (`shouldBeAs` before)
+
+    it "adds nothing to the journal when it changes nothing" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            told <- writing manager chainFiles
+            (rtMade told, rtRemoved told, rtChanged told) `shouldBe` (M.empty, M.empty, [])
+            home <- modelHome
+            fmap length <$> readJournal home `shouldReturn` Right 1
+  where
+    sent :: M.Map FileName Text -> RecipesSent
+    sent files = RecipesSent{stStated = nothingStated, stFiles = M.map Just files}
+
+    sending :: DatabaseManager -> M.Map FileName Text -> IO (Either WriteRefusal RecipesReport)
+    sending manager = writeRecipes manager "model" noOrigin . sent
+
+    writing :: DatabaseManager -> M.Map FileName Text -> IO RecipesReport
+    writing manager files = sending manager files >>= either (fail . T.unpack . refusalMessage) pure
+
+    refusedWith :: Either WriteRefusal RecipesReport -> Text -> Expectation
+    refusedWith answer why = first refusalMessage (void answer) `shouldBe` Left why
+
+    corrected :: M.Map FileName Text
+    corrected = changed "farm.toml" "seed cotton production" "seed cotton growing" chainFiles
+
+    stillBought :: Text
+    stillBought = "Cannot edit model: still required by study. Unload dependents first. study buys from the recipe ginning for IN organic."
+
+    reloaded :: DatabaseManager -> IO Database
+    reloaded manager = do
+        unloadDatabase manager "model" `shouldReturn` Right ()
+        void (loadDatabase manager "model" >>= built)
+        heldModel manager
+
+    shouldBeAs :: Database -> Database -> Expectation
+    shouldBeAs got wanted = do
+        got `shouldHoldAs` wanted
+        S.fromList (dbCrossDBLinks got) `shouldBe` S.fromList (dbCrossDBLinks wanted)
+
+    suppliedBy :: Database -> S.Set Text
+    suppliedBy = S.fromList . map cdlSourceDatabase . dbCrossDBLinks
+
+    withoutBackground :: DatabaseManager -> Expectation
+    withoutBackground manager = do
+        (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
+        (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+
+    modelHome :: IO FilePath
+    modelHome = (</> "model") <$> getDatabaseUploadsDir
+
+    weaving :: Text -> ProcessRef -> AuthoredActivity
+    weaving name supplier =
+        AuthoredActivity
+            { aaName = name
+            , aaLocation = "FR"
+            , aaDescription = []
+            , aaProducts = OneProduct (made name 1)
+            , aaExchanges = [AuthoredLine (AuthoredTechInput (processRefText supplier) 1.1 Nothing Nothing Nothing) FromCall]
+            , aaEntries = []
+            }
 
 readingOf :: M.Map FileName Text -> RecipeBook
 readingOf = either (error . T.unpack . T.unlines . NE.toList) id . readBook

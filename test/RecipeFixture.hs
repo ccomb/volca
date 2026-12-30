@@ -21,6 +21,8 @@ module RecipeFixture (
     fixtureUnits,
     unitIdOf,
     background,
+    laterBackground,
+    laterOf,
     homeDb,
     recordedDb,
     madeOf,
@@ -29,6 +31,9 @@ module RecipeFixture (
     modelDb,
     withModel,
     withModelBeside,
+    withEmptyModel,
+    selling,
+    coldStore,
     soldFrom,
     buyingFrom,
     share,
@@ -148,9 +153,19 @@ suppliers =
 
 -- | The database the model buys from: each of its processes emits 0.1 kg of dinitrogen monoxide.
 background :: SimpleDatabase
-background =
+background = producing suppliers
+
+-- | Another release of it: the same processes, each under another identifier.
+laterBackground :: SimpleDatabase
+laterBackground = producing [one{suRef = laterOf (suRef one)} | one <- suppliers]
+
+laterOf :: ProcessRef -> ProcessRef
+laterOf ref = ref{prActivity = UUID.fromWords64 (fst (UUID.toWords64 (prActivity ref))) 1}
+
+producing :: [Supplied] -> SimpleDatabase
+producing sold =
     SimpleDatabase
-        { sdbActivities = M.fromList [(productKey (suRef one), production one) | one <- suppliers]
+        { sdbActivities = M.fromList [(productKey (suRef one), production one) | one <- sold]
         , sdbTechFlows = vcTech vocabulary
         , sdbBioFlows = vcBio vocabulary
         , sdbWasteFlows = M.empty
@@ -217,24 +232,34 @@ withModel = withModelBeside background (modelDb chainRecipes)
 
 -- | The same, these being the database it buys from and the one that holds the model.
 withModelBeside :: SimpleDatabase -> Either Text Database -> (DatabaseManager -> IO a) -> IO a
-withModelBeside sold holding act =
+withModelBeside sold holding act = withCreated sold $ \manager created -> do
+    db <- built holding
+    install manager "model" db{dbBuiltWith = dbBuiltWith (ldDatabase created)}
+    atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = ldConfig created}) "model")
+    _ <- built =<< relinkDatabase manager "model"
+    act manager
+
+-- | An engine that holds the database the model buys from, and an empty one to write the model in.
+withEmptyModel :: (DatabaseManager -> IO a) -> IO a
+withEmptyModel act = withCreated background (const . act)
+
+-- | The database of the model as a person creates it, which gives it its home and its settings.
+withCreated :: SimpleDatabase -> (DatabaseManager -> LoadedDatabase -> IO a) -> IO a
+withCreated sold act =
     withSystemTempDirectory "volca-model" $ \root -> withDataDirAt root $ do
         manager <- initDatabaseManager defaultConfig UseCache
-        supplying <- held (soldFrom sold)
-        install manager "background" supplying
-        atomically $ do
-            modifyTVar' (dmAvailableDbs manager) (M.insert "background" (dbConfigFor "background"))
-            modifyTVar' (dmIndexedDbs manager) (M.insert "background" (buildIndexedDatabaseFromDB "background" emptySynonymDB supplying))
-        -- Created as a person creates it, for its home and its settings; then given its content.
-        (created, _) <- held =<< createDatabase manager "model" ["background"]
-        db <- held holding
-        install manager "model" db{dbBuiltWith = dbBuiltWith (ldDatabase created)}
-        atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = ldConfig created}) "model")
-        _ <- held =<< relinkDatabase manager "model"
-        act manager
-  where
-    held :: Either Text a -> IO a
-    held = either (fail . T.unpack) pure
+        selling manager "background" sold
+        (created, _) <- built =<< createDatabase manager "model" ["background"]
+        act manager created
+
+-- | Have an engine hold these processes, in a database of this name read from its configuration.
+selling :: DatabaseManager -> Text -> SimpleDatabase -> IO ()
+selling manager name sold = do
+    supplying <- built (soldFrom sold)
+    install manager name supplying
+    atomically $ do
+        modifyTVar' (dmAvailableDbs manager) (M.insert name (dbConfigFor name))
+        modifyTVar' (dmIndexedDbs manager) (M.insert name (buildIndexedDatabaseFromDB name emptySynonymDB supplying))
 
 -- | These processes as the engine holds them, in a database that buys from no other.
 soldFrom :: SimpleDatabase -> Either Text Database
@@ -360,6 +385,29 @@ chainFiles = foldr identified (changed "flows.csv" "kg,,," ("kg,," <> UUID.toTex
         , ("TR,electricity,kWh", gridTrRef)
         , ("t*km", lorryRef)
         , ("heat,MJ", heatRef)
+        ]
+
+-- | Another model, of one variant, that takes its electricity from this row of the suppliers.
+coldStore :: Text -> M.Map FileName Text
+coldStore power =
+    M.fromList
+        [ ("site.csv", T.unlines ["site,power,consumption", "north," <> power <> ",0.2"])
+        ,
+            ( "store.toml"
+            , T.unlines
+                [ "name     = \"Cold storage\""
+                , "variants = \"site\""
+                , "process  = \"cold storage, {site}\""
+                , "place    = \"IN\""
+                , "product  = { name = \"cold storage\", amount = 1, unit = \"kg\" }"
+                , ""
+                , "[[inputs]]"
+                , "line     = \"electricity\""
+                , "supplier = \"power\""
+                , "amount   = \"consumption\""
+                , "unit     = \"kWh\""
+                ]
+            )
         ]
 
 -- | The files with one text of one of them in the place of another. A text that is not there is a mistake of the test.

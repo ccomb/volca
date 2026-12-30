@@ -65,6 +65,7 @@ import Database.Edit (
     MissingRequest (..),
     MutationOutcome (..),
     Naming (..),
+    RecipesSent (..),
     SpareChoice (..),
     WriteReport (..),
     WriteVerb (..),
@@ -82,6 +83,7 @@ import Database.Edit (
     setProducts,
     supplyMissing,
     writeActivities,
+    writeRecipes,
  )
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..))
 import Database.Journal (Change (..), Entry (..), JournalOp (..), ProductsChange (..), Stated (..), journalPath, journalStamp, noteFrom, noteText, nothingStated, readJournal, writeAppliedStamp)
@@ -104,6 +106,7 @@ import Database.Manager (
     databaseModification,
     filesOf,
     finalizeDatabase,
+    getDatabase,
     getDatabaseSetupInfo,
     getMergedFlowMetadata,
     getMergedUnitConfig,
@@ -120,11 +123,12 @@ import Database.Manager (
     workPackage,
  )
 import Database.Rebuild (insertActivities)
+import Database.RecipeWrite (RecipesReport (..))
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), getDatabaseUploadsDir, metaVersion, readUploadMeta, writeUploadMeta)
 import Impact (checkSolution)
-import RecipeFixture (background, chainRecipes, farmRef, fixtureUnits, heatRef, heldModel, inserted, keysOf, modelDb, unitIdOf, withModel, withModelBeside)
+import RecipeFixture (background, chainRecipes, coldStore, farmRef, fixtureUnits, heatRef, heldModel, inserted, keysOf, modelDb, shouldHoldAs, unitIdOf, withModel, withModelBeside)
 import Service (noExclusions)
 import SharedSolver (CrossDBSolution (..), SharedSolver, computeInventoryMatrixWithDepsCached, createSharedSolver)
 import TestHelpers (casNumber, heldOpen, logOf, mkActivity, modelDividingBy, techInput, withDataDirAt, withinTolerance)
@@ -1376,6 +1380,30 @@ spec = describe "persisting an edit" $ do
                 Set.fromList (map (\row -> (msReason row, msDetail row, msSupplierActivity row)) missing) `shouldBe` Set.singleton ("supplier_lost", Just "background", Nothing)
                 sum [msCount row | row <- missing, msProductName row == "electricity"] `shouldBe` 1
 
+        describe "written into an uploaded database" $ do
+            it "comes back from its cache, and from its files and its journal once the cache is gone" $
+                withEcoSpold1Database $ \manager home -> do
+                    keys <- processKeysOf manager "bafu-like"
+                    live <- storedCold manager
+                    keysOf live `shouldSatisfy` ((== length keys + 1) . Set.size)
+                    unloadDatabase manager "bafu-like" `shouldReturn` Right ()
+                    fromCache <- logOf "Matrix cache loaded" (mustLoad manager "bafu-like")
+                    length fromCache `shouldBe` 1
+                    uploadHeld manager >>= (`shouldHoldAs` live)
+                    unloadDatabase manager "bafu-like" `shouldReturn` Right ()
+                    removeFile (cacheOf home "bafu-like")
+                    mustLoad manager "bafu-like"
+                    uploadHeld manager >>= (`shouldHoldAs` live)
+
+            it "is not left out by its settings page, which is not prepared from the files alone" $
+                withEcoSpold1Database $ \manager home -> do
+                    live <- storedCold manager
+                    unloadDatabase manager "bafu-like" `shouldReturn` Right ()
+                    removeFile (cacheOf home "bafu-like")
+                    (void <$> getDatabaseSetupInfo manager "bafu-like") `shouldReturn` Left (SetupNotLoaded "bafu-like")
+                    mustLoad manager "bafu-like"
+                    uploadHeld manager >>= (`shouldHoldAs` live)
+
         -- Four lines buy from the background: the heat of the ginning is at zero, and asks for nothing.
         describe "once a supplier of the model is gone" $ do
             it "opens, says how many it lost, and refuses the score of what bought from them" $
@@ -2141,6 +2169,19 @@ holdsModelOf db wanted = do
     dbRecipes db `shouldBe` dbRecipes wanted
     keysOf db `shouldBe` keysOf wanted
     Set.fromList (dbCrossDBLinks db) `shouldBe` Set.fromList (dbCrossDBLinks wanted)
+
+-- | The uploaded database once a model that buys its electricity is written into it.
+storedCold :: DatabaseManager -> IO Database
+storedCold manager = do
+    written <- writeRecipes manager "bafu-like" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just (M.insert "suppliers.csv" suppliers (coldStore "wind"))}
+    fmap (M.size . rtMade) (first refusalMessage written) `shouldBe` Right 1
+    uploadHeld manager
+  where
+    suppliers :: Text
+    suppliers = "suppliers,database,process,place,product,unit,id,recipe,variant\nwind,,\"electricity production, wind\",DE,\"electricity production, wind, output\",kWh,,,\n"
+
+uploadHeld :: DatabaseManager -> IO Database
+uploadHeld manager = getDatabase manager "bafu-like" >>= maybe (fail "the uploaded database is not loaded") (pure . ldDatabase)
 
 -- | Take the database the model buys from out of its dependencies, on its settings page.
 withoutBackground :: DatabaseManager -> Expectation
