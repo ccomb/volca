@@ -88,6 +88,16 @@ spec = describe "Database.History" $ do
             told (shares 70 30) (shares 60 40)
                 `shouldBe` [(changed, ["Product \"white sugar\": share set to 60.0 %", "Product \"molasses\": share set to 40.0 %"])]
 
+        it "says the new order last, when the products kept are not in the order they were in" $ do
+            let dearer = pulp{apPrice = Just (AuthoredPrice 0.2 "EUR" Nothing)}
+                byPrice a b others = SharedByProperty Price (AtLeastTwo a b others)
+            told (byPrice sugar syrup [pulp]) (byPrice syrup sugar [pulp])
+                `shouldBe` [(changed, ["products now in the order molasses, white sugar, dried pulp"])]
+            told (byPrice sugar syrup [pulp]) (byPrice syrup sugar [dearer])
+                `shouldBe` [(changed, ["Product \"dried pulp\": price set to 0.2 EUR", "products now in the order molasses, white sugar, dried pulp"])]
+            told (byPrice sugar syrup []) (byPrice pulp sugar [syrup])
+                `shouldBe` [(changed, ["now makes dried pulp"])]
+
         it "tells apart one product stated in another unit" $
             told (OneProduct sugar) (SharedByProperty Price (AtLeastTwo sugar{apUnit = "t"} syrup []))
                 `shouldBe` [(changed, ["shared by price", "now makes white sugar (t)", "now makes molasses", "no longer makes white sugar (kg)"])]

@@ -927,7 +927,7 @@ productsGivenSpec = describe "giving a process other products" $ do
             void (either (fail . T.unpack) pure =<< given env writtenKey (SharedByProperty Price (perKilogram <$> AtLeastTwo molassesMade pulpMade [])))
             told <- either (fail . showErr) pure =<< runHandler (runApp env (databaseHistoryHandler "authored"))
             [(dheSummary line, dheDetails line) | line <- drop 1 told]
-                `shouldBe` [ ("Edited \"Sugar factory\" (FR)", ["Input from \"milk production\" (FR): amount from 6.67 set to 6.8"])
+                `shouldBe` [ ("Edited \"Sugar factory\" (FR), " <> processRefText (madeHere "white sugar"), ["Input from \"milk production\" (FR): amount from 6.67 set to 6.8"])
                            , ("Changed the products of \"Sugar factory\" (FR)", ["shared by price", "now makes molasses", "now makes dried pulp", "no longer makes white sugar"])
                            ]
 

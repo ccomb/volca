@@ -27,7 +27,7 @@ import Data.List (find)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -54,7 +54,7 @@ import Database.Author (
     sharedBy,
     statedProducts,
  )
-import Database.Block (listed, resolveRow, rowActivity)
+import Database.Block (Row, listed, resolveRow, rowActivity)
 import Database.Journal (
     Change (..),
     CreatedProcess (..),
@@ -125,8 +125,8 @@ data Journal a = Journal
     deriving (Eq, Show, Functor)
 
 {- | How the history names what a change points at: by name where the database
-still holds it, by identifier where it does not, as for an activity deleted
-since.
+still holds it, by name and identifier where only another product of its
+activity is left, by identifier alone where nothing is.
 -}
 data Namer = Namer
     { activityNamed :: Text -> Text
@@ -139,9 +139,10 @@ namerFor = \case
     Just db ->
         Namer
             { activityNamed = \pid ->
-                -- A product taken away since leaves the process that made it, named by its activity alone.
-                maybe (quoted pid) ((\act -> titled (activityName act) (activityLocation act)) . rowActivity) $
-                    resolveRow db pid <|> (resolveRow db . UUID.toText . prActivity =<< parseProcessRef pid)
+                fromMaybe (quoted pid) $
+                    (rowTitled <$> resolveRow db pid)
+                        -- The name is then of what is left of the activity: the identifier says which process was changed.
+                        <|> ((\row -> rowTitled row <> ", " <> pid) <$> (resolveRow db . UUID.toText . prActivity =<< parseProcessRef pid))
             , flowNamed = \flowId ->
                 maybe (UUID.toText flowId) quoted $
                     asum
@@ -150,6 +151,9 @@ namerFor = \case
                         , wfName <$> M.lookup flowId (dbWasteFlows db)
                         ]
             }
+  where
+    rowTitled :: Row -> Text
+    rowTitled row = titled (activityName (rowActivity row)) (activityLocation (rowActivity row))
 
 describeJournal :: Namer -> [JournalEvent] -> [HistoryLine]
 describeJournal namer = map line
@@ -190,8 +194,9 @@ describeOp namer = \case
             : [authoredTitle act <> ": " <> authoredExchange namer (alExchange line) <> typedBy (alFrom line) | line <- aaExchanges act, alFrom line == TypedByPerson]
 
 {- | What of a process's products changed: what shares it, what it makes, then
-the amount, the price, the masses and the share of what it still makes. A
-product is the same one under the same name and unit.
+the amount, the price, the masses and the share of what it still makes, and
+the order when what it still makes changed places. A product is the same one
+under the same name and unit.
 -}
 describeProducts :: AuthoredProducts -> AuthoredProducts -> [Text]
 describeProducts before after =
@@ -200,6 +205,7 @@ describeProducts before after =
         <> ["no longer makes " <> named p | StatedProduct p _ <- earlier, not (p `among` now)]
         <> [named p <> ": " <> number (apAmount p) <> " " <> apUnit p <> ", was " <> number (apAmount old) <> " " <> apUnit old | (StatedProduct old _, StatedProduct p _) <- kept, apAmount old /= apAmount p]
         <> concatMap (uncurry properties) kept
+        <> ["products now in the order " <> T.intercalate ", " (map (named . spProduct) now) | map fst kept /= [p | p <- earlier, spProduct p `among` now]]
   where
     earlier, now :: [StatedProduct]
     earlier = NE.toList (statedProducts before)
