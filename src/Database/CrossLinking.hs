@@ -875,7 +875,7 @@ plainlyNamed q = do
     -- The whole name taken for an activity's (an EcoSpold 1 line, a workbook's
     -- name column) is the designation this reads apart, not an activity of its own.
     named :: Maybe NamedActivity
-    named = mfilter (/= NamedAlone (sqProductName q)) (sqSupplierActivity q)
+    named = mfilter (`notElem` [NamedAlone (sqProductName q), NamedWithProduct (sqProductName q)]) (sqSupplierActivity q)
 
 -- | The three statements a designation packs into one name.
 data Designation = Designation

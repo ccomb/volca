@@ -265,9 +265,8 @@ every finite amount does, so this rejects only the non-finite @NaN@/@Infinity@
 that would otherwise substitute a different value on re-import.
 
 Two products spelt alike in different units are rejected when their makers
-share a name and a location, or a location where one is named like its product
-('productsSpeltAlike'): a row names its maker by those alone, so the reader
-could not link each row to the maker of its unit.
+share a name and a location ('productsSpeltAlike'): a row names its maker by
+those alone, so the reader could not link each row to the maker of its unit.
 
 Databases whose exchanges all resolve, name no treatment the file does not hold,
 give no two makers of products spelt alike in different units one name and
@@ -461,11 +460,9 @@ checkBrightwayExportable units deps db =
 cannot tell apart, grouped by the location they share. The reader keeps a name
 counted in two units as two products, but links a row to its maker by the
 product name, the maker's name and its location only, so two makers writing all
-three alike leave it one to pick for rows of both units. A maker named like its
-product names no maker at all on its rows, so it is alike to every maker at its
-location. Units are compared as the reader reads them, in the reference unit of
-their dimension: a product counted in kWh by one activity and in MJ by another
-is one product in MJ to it.
+three alike leave it one to pick for rows of both units. Units are compared as
+the reader reads them, in the reference unit of their dimension: a product
+counted in kWh by one activity and in MJ by another is one product in MJ to it.
 -}
 productsSpeltAlike :: UnitConfig -> SimpleDatabase -> [NE.NonEmpty (Activity, TechnosphereFlow)]
 productsSpeltAlike units db =
@@ -473,15 +470,10 @@ productsSpeltAlike units db =
     | (_, flows) <- collisions [(T.toCaseFold (T.strip (tfName f)), f) | f <- written]
     , NE.length (NE.nub (NE.map readAs flows)) > 1
     , let makers = [(a, f) | ((_, p), a) <- M.toList (sdbActivities db), f <- NE.toList flows, tfId f == p]
-    , atPlace <- NE.groupAllWith (activityLocation . fst) makers
-    , same <- if any namedLikeProduct atPlace then [atPlace] else NE.groupAllWith (normalizeText . activityName . fst) (NE.toList atPlace)
+    , same <- NE.groupAllWith (\(a, _) -> (activityLocation a, normalizeText (activityName a))) makers
     , NE.length (NE.nub (NE.map (readAs . snd) same)) > 1
     ]
   where
-    -- The reader takes a row repeating the product in its name cell as naming no maker.
-    namedLikeProduct :: (Activity, TechnosphereFlow) -> Bool
-    namedLikeProduct (a, f) = activityName a == tfName f
-
     -- A unit the table does not know is read as written, as the reader does.
     readAs :: TechnosphereFlow -> Maybe Text
     readAs f = (\u -> fromMaybe u (canonicalUnitFor units u)) . unitName <$> M.lookup (tfUnitId f) (sdbUnits db)

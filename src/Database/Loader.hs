@@ -813,7 +813,10 @@ History of manual bumps:
      changes type, so a cache written just before would keep the credit.
 - 129: a waste an ILCD process gives out is linked to the process of its
      package taking that waste in. Nothing changes type.
-- 130: SupplierClaim gained ClaimRecorded, the supplier a line was recorded
+- 130: a Brightway line repeating its product in its name column buys from the
+     activity of that name, where the first maker of the product took it.
+     Nothing changes type.
+- 131: SupplierClaim gained ClaimRecorded, the supplier a line was recorded
      with and the database it was found in, LinkBlocker RecordedInSeveral, and
      SupplierRequest the supplier recorded. Database gained dbRecipes, its
      process model and the variants of it that are made.
@@ -824,7 +827,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 130
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 131
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
