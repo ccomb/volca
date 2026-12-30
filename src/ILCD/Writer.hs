@@ -78,7 +78,9 @@ the database read it would have been; under @none@ it is the block again. A
 process whose share is already applied to its lines states none. So
 @write (parse (write d)) == write d@ holds under the reading @d@ was read with.
 An avoided product, which ILCD has no place for, is written as an input of the
-opposite amount and comes back as one.
+opposite amount and comes back as one. A waste sent to a treatment of the
+package whose reference is an output (a product of -1 kg, as ecoinvent writes
+it) is written as an input of that treatment, and comes back as one too.
 
 The flow→unit indirection mirrors the parser's resolution chain
 @flow → flowProperty → unitGroup@: we emit one flowProperty and one unitGroup
@@ -126,7 +128,7 @@ import Data.Either (isRight, lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
-import Data.List (sortOn)
+import Data.List (find, sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
@@ -1208,8 +1210,9 @@ making it. A reader finds the supplier by that product and that place, in the
 package or in the databases loaded beside it. So a supplier of a dependency is
 written under its product and its place, and refused when it states no place,
 when that database makes the product at that place more than once, or when a
-process of the package makes it too, since the reader looks there first; a waste
-sent to a dependency is refused for that last reason alone. A link
+process of the package makes it too, since the reader looks there first. A waste
+sent to a dependency, or to no treatment the export holds, is refused only when
+another process of the package takes that waste in, where a reader sends it. A link
 to a process neither the package nor a dependency holds cannot be written at
 all. Within the package, two makers of a product at one place, or one at none,
 cannot be told apart either. An export declaring an Environmental Footprint
@@ -1244,20 +1247,23 @@ checkILCDSuppliers opts db =
         [ (activityName act, flowName (exchangeFlowId ex), why)
         | (pair, act) <- M.toList (sdbActivities db)
         , (i, ex) <- zip [0 ..] (exchanges act)
-        , Just why <- [unwritable ex (maker pair (i, ex))]
+        , Just why <- [unwritable (fst pair) ex (maker pair (i, ex))]
         ]
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
     -- The reader links an input to a process of the package making its flow, whatever place it states.
-    packageMakers, packageTakers :: M.Map UUID Activity
+    packageMakers :: M.Map UUID Activity
     packageMakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a]
-    -- It links a waste given out to one taking it in.
-    packageTakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a, exchangeIsInput r]
-    unwritable :: Exchange -> Maker -> Maybe Text
-    unwritable ex = \case
+    packageTakers :: M.Map UUID (NE.NonEmpty (UUID, Activity))
+    packageTakers = M.fromListWith (<>) [(exchangeFlowId r, NE.singleton (act, a)) | ((act, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a, exchangeIsInput r]
+    -- It links a waste given out to a process taking it in, other than the one giving it out.
+    linkedAstray :: UUID -> Exchange -> Text -> Maybe Text
+    linkedAstray act ex sent =
+        (\(_, own) -> sent <> ", while \"" <> activityName own <> "\" of the package takes in that waste, and a reader links it there")
+            <$> (find ((/= act) . fst) =<< M.lookup (exchangeFlowId ex) packageTakers)
+    unwritable :: UUID -> Exchange -> Maker -> Maybe Text
+    unwritable act ex = \case
         InDependency e
-            | isWasteExchange ex ->
-                (\own -> "its treatment \"" <> elActivity e <> "\" is in " <> elDatabase e <> ", while \"" <> activityName own <> "\" of the package takes in that waste, and a reader links it there")
-                    <$> M.lookup (exchangeFlowId ex) packageTakers
+            | isWasteExchange ex -> linkedAstray act ex ("its treatment \"" <> elActivity e <> "\" is in " <> elDatabase e)
             | Just own <- M.lookup (exchangeFlowId ex) packageMakers ->
                 Just ("its supplier \"" <> elActivity e <> "\" in " <> elDatabase e <> " makes a product that \"" <> activityName own <> "\" of the package also makes, and a reader links it there")
             | T.null (T.strip (elLocation e)) -> Just ("its supplier \"" <> elActivity e <> "\" in " <> elDatabase e <> " states no location")
@@ -1266,7 +1272,9 @@ checkILCDSuppliers opts db =
         Dangling _ -> Just "it is neither in the exported database nor in a database loaded beside it"
         SoleMaker _ -> Nothing
         OneOfMakers _ -> Nothing
-        NoLink -> Nothing
+        NoLink
+            | isWasteExchange ex && not (exchangeIsInput ex) -> linkedAstray act ex "it goes to no treatment the export holds"
+            | otherwise -> Nothing
     indistinct =
         [ (flowName (NE.head flows), why)
         | (flows, makers) <- boughtShared FollowsFlows db

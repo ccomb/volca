@@ -830,6 +830,22 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
             (simpleDB (M.fromList [((pA, yY), producer (wasteEx False Nothing 3.0)), ((tA, wW), treatment ReferenceInput 1.0)]))
             `shouldSatisfy` either ("treatment of waste W" `T.isInfixOf`) (const False)
 
+    -- The database counts nothing for this waste: a reader would charge 6 kg CO2 for it.
+    forM_ [("names no treatment", Nothing), ("names a treatment found nowhere", Just tB)] $ \(told, link) ->
+        it ("refuses in ILCD a waste that " <> told <> " when a process of the package takes that waste in") $
+            ILCD.writeILCDArchive
+                ILCD.defaultWriteOptions
+                (simpleDB (M.fromList [((pA, yY), producer (wasteEx False link 3.0)), ((tA, wW), treatment ReferenceInput 1.0)]))
+                `shouldSatisfy` either ("treatment of waste W" `T.isInfixOf`) (const False)
+
+    -- A reader never sends a process's waste to that process.
+    it "writes in ILCD the waste a treatment sends to one of a dependency" $ do
+        let sent = treatment ReferenceInput 1.0
+            passingOn = sent{activityLines = packExchanges (exchanges sent <> [wasteEx False Nothing 0.2])}
+            there = Dependencies (M.singleton (tA, wW, length (exchanges sent)) (Elsewhere "eco-dep" "incineration of waste W" "GLO" NegativeReference [] "" [] Nothing))
+        void (ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = there} (simpleDB (M.singleton (tA, wW) passingOn)))
+            `shouldBe` Right ()
+
     it "a database keeps how it reads a negative reference through the cache" $ do
         db <- buildDB "cached" (M.singleton (tA, wW) (treatment ReferenceProduct (-1.0)))
         dbReferenceConvention (decodeEx (encode db{dbReferenceConvention = PositiveReferences})) `shouldBe` PositiveReferences
