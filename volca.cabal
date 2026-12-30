@@ -101,6 +101,7 @@ library
                      , Database.Cutoffs
                      , Database.CrossLinking
                      , Database.RelinkMapping
+                     , Database.Recipe
                      , Database.RecipeFile
                      , Database.MatrixBuild
                      , Database.Patch
@@ -486,6 +487,7 @@ test-suite lca-tests
                      , OlcaPackageFixture
                      , RecipeFixture
                      , RecipeFileSpec
+                     , RecipeSpec
                      , OlcaSchemaPackageSpec
                      , OlcaSchemaParserSpec
                      , OlcaSchemaWriterSpec

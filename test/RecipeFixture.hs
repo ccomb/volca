@@ -17,6 +17,7 @@ module RecipeFixture (
     farmTrRef,
     ginningRef,
     n2oId,
+    vocabulary,
     shouldBeNear,
 ) where
 
@@ -29,8 +30,12 @@ import qualified Data.UUID as UUID
 import Test.Hspec (Expectation, expectationFailure)
 
 import CrossDBRegionalLCIAFixture (mkUUID)
+import Database.Line (unitTable)
+import Database.Recipe (Vocabulary (..))
 import Database.RecipeFile (FileName (..))
-import Types (ProcessRef (..), processRefText)
+import SubstanceRegistry (Cas (..))
+import Types (BiosphereFlow (..), Compartment (..), Medium (..), ProcessRef (..), TechnosphereFlow (..), Unit (..), processRefText)
+import UnitConversion (UnitConfig, buildFromCSV)
 
 compostRef, ureaRef, gridInRef, gridTrRef, lorryRef, heatRef, farmRef, farmTrRef, ginningRef :: ProcessRef
 compostRef = ProcessRef (mkUUID 1) (mkUUID 101)
@@ -45,6 +50,37 @@ ginningRef = ProcessRef (mkUUID 13) (mkUUID 113)
 
 n2oId :: UUID
 n2oId = mkUUID 201
+
+-- | What the database that holds the model knows: the units, the products of the six suppliers and the emission.
+vocabulary :: Vocabulary
+vocabulary =
+    Vocabulary
+        { vcUnits = unitTable units (M.fromList [(unitIdOf name, Unit{unitId = unitIdOf name, unitName = name, unitSymbol = name, unitComment = ""}) | name <- M.keys unitIds])
+        , vcTech = M.fromList [(prProduct ref, product' ref name unit) | (ref, name, unit) <- products]
+        , vcBio = M.singleton n2oId BiosphereFlow{bfId = n2oId, bfName = "Dinitrogen monoxide", bfUnitId = unitIdOf "kg", bfSynonyms = M.empty, bfCAS = CasAbsent, bfSubstanceId = Nothing, bfCompartment = Just (Compartment Air Nothing)}
+        , vcWaste = M.empty
+        }
+  where
+    units :: UnitConfig
+    units = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\nm3,volume,1\n")
+
+    unitIds :: M.Map Text UUID
+    unitIds = M.fromList (zip ["kg", "t", "kWh", "MJ", "t*km", "m3"] (map mkUUID [901 ..]))
+
+    unitIdOf :: Text -> UUID
+    unitIdOf name = M.findWithDefault UUID.nil name unitIds
+
+    products :: [(ProcessRef, Text, Text)]
+    products =
+        [ (compostRef, "compost", "kg")
+        , (ureaRef, "urea", "kg")
+        , (gridInRef, "electricity", "kWh")
+        , (lorryRef, "lorry transport", "t*km")
+        , (heatRef, "heat", "MJ")
+        ]
+
+    product' :: ProcessRef -> Text -> Text -> TechnosphereFlow
+    product' ref name unit = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf unit, tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
 
 -- | The model as a person sends it, no supplier and no flow looked for yet.
 sentFiles :: M.Map FileName Text

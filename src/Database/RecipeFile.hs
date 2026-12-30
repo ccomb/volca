@@ -62,6 +62,8 @@ module Database.RecipeFile (
     -- * What the names of a recipe reach
     Found (..),
     whereIs,
+    Valued (..),
+    valuedBy,
     Cell (..),
     readCell,
 
@@ -511,7 +513,7 @@ data LineTarget
 
 -- | What is bought, or a waste handed to its treatment.
 data Taken = AsInput | AsWaste
-    deriving (Eq, Show)
+    deriving (Eq, Ord, Show)
 
 data Provider
     = -- | The supplier a cell names.
@@ -842,7 +844,7 @@ rowPlace table shape (RowKey key) = case shape of
     Listed -> csvName table <> ", row " <> key
     Everywhere -> csvName table
 
--- | Where a name written in a recipe leads.
+-- | The cell a name written in a recipe leads to.
 data Found
     = -- | A column of a row at hand: the one of the variant, or the one of a list.
       FoundHere !TableName !ColumnName
@@ -850,19 +852,21 @@ data Found
       FoundThrough !TableName !TableName !ColumnName
     | -- | A column of a table of one row.
       FoundEverywhere !TableName !ColumnName
-    | FoundComputed !Text
+    deriving (Eq, Show)
+
+-- | What a name of a formula stands for.
+data Valued computed = FromTable !Found | Computed !computed
     deriving (Eq, Show)
 
 {- | Where a name leads from the tables whose rows are at hand, the nearest
 first, or why it leads nowhere. Reading a recipe and computing it both ask this,
 so that what was accepted is what is computed.
 -}
-whereIs :: Map TableName Table -> (Text -> Bool) -> [TableName] -> CellRef -> Either Text Found
-whereIs tables isComputed atHand = \case
-    OwnColumn name
-        | Just table <- find (`hasColumn` ColumnName name) atHand -> Right (FoundHere table (ColumnName name))
-        | isComputed name -> Right (FoundComputed name)
-        | otherwise -> Left ("no column and no computed value is named " <> name)
+whereIs :: Map TableName Table -> [TableName] -> CellRef -> Either Text Found
+whereIs tables atHand = \case
+    OwnColumn name -> case find (`hasColumn` ColumnName name) atHand of
+        Just table -> Right (FoundHere table (ColumnName name))
+        Nothing -> Left ("no column is named " <> name)
     TableColumn name column -> do
         let there = TableName name
         table <- maybe (Left (noTable there)) Right (M.lookup there tables)
@@ -878,6 +882,13 @@ whereIs tables isComputed atHand = \case
   where
     hasColumn :: TableName -> ColumnName -> Bool
     hasColumn table column = maybe False ((column `elem`) . tbColumns) (M.lookup table tables)
+
+-- | The same within a formula, which can also name a value its recipe computes.
+valuedBy :: Map TableName Table -> Map Text computed -> [TableName] -> CellRef -> Either Text (Valued computed)
+valuedBy tables computed atHand ref = case (whereIs tables atHand ref, ref) of
+    (Right found, _) -> Right (FromTable found)
+    (Left _, OwnColumn name) -> maybe (Left ("no column and no computed value is named " <> name)) (Right . Computed) (M.lookup name computed)
+    (Left why, TableColumn _ _) -> Left why
 
 -- | What a cell holds where a supplier or a flow is named.
 data Cell key = Points !key | None !CellReason | Elsewhere !CellReason
@@ -1009,10 +1020,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
 
     -- A cell that names something, which a computed value cannot do.
     named :: (Text -> Problem) -> [TableName] -> Use -> CellRef -> Survey
-    named says atHand use ref = case (whereIs tables (const False) atHand ref, ref) of
-        (Left _, OwnColumn column) -> wrong (says ("no column is named " <> column))
-        (Left why, TableColumn _ _) -> wrong (says why)
-        (Right found, _) -> reading use found
+    named says atHand use = either (wrong . says) (reading use) . whereIs tables atHand
 
     formulaOver :: (Text -> Problem) -> [TableName] -> FormulaOf RecipeLeaf -> Survey
     formulaOver says atHand = foldMap leaf
@@ -1023,14 +1031,16 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
             Total list summed -> entering says atHand (TableName list) (\within -> foldMap (number within) summed)
 
         number :: [TableName] -> CellRef -> Survey
-        number within = either (wrong . says) (reading AsNumber) . whereIs tables (`M.member` rcComputed recipe) within
+        number within ref = case valuedBy tables (rcComputed recipe) within ref of
+            Left why -> wrong (says why)
+            Right (FromTable found) -> reading AsNumber found
+            Right (Computed _) -> mempty
 
     reading :: Use -> Found -> Survey
     reading use = \case
         FoundHere table column -> reads' table column use
         FoundThrough from there column -> reads' from (let TableName key = there in ColumnName key) (AsKeyOf there) <> reads' there column use
         FoundEverywhere table column -> reads' table column use
-        FoundComputed _ -> mempty
 
     -- What is read once the rows of a list are at hand too, unless one of its columns could be taken for another.
     entering :: (Text -> Problem) -> [TableName] -> TableName -> ([TableName] -> Survey) -> Survey
@@ -1039,6 +1049,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
         Just table
             | tbShape table == Keyed, TableName key <- list -> wrong (says (csvName list <> " is not a list: its column " <> key <> " names its rows"))
             | own `notElem` tbColumns table -> wrong (says (noColumn list own <> ", which says the variant of each row"))
+            | list `elem` atHand -> wrong (says ("for_each already goes over " <> csvName list <> ", so no total can be taken over it there: put the total in [computed]"))
             | otherwise -> case concatMap (`bothIn` list) atHand <> sharedWith (M.keys (rcComputed recipe)) list of
                 [] -> reads' list own (AsOwner variants) <> within (list : atHand)
                 problems -> foldMap (wrong . says) problems

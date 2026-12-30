@@ -1,0 +1,478 @@
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- |
+Module      : Database.Recipe
+Description : The processes a model makes
+
+A recipe and one row of the table that gives its variants make one process. This
+module computes them from a model already read ("Database.RecipeFile"), and says
+of each variant that cannot be one what is missing. It looks nothing up in a
+database: a supplier or a flow is known by the identifier its row records.
+-}
+module Database.Recipe (
+    -- * What is known of the database
+    Vocabulary (..),
+
+    -- * What keeps a variant from being a process
+    Blocking (..),
+    notFound,
+
+    -- * What a variant is called
+    Described (..),
+    described,
+
+    -- * The processes
+    VariantAsked (..),
+    generate,
+    Generated (..),
+    GeneratedProcess (..),
+    Uncounted (..),
+    NotCounted (..),
+) where
+
+import Data.Bifunctor (first)
+import Data.Containers.ListUtils (nubOrd)
+import Data.Either (partitionEithers)
+import Data.Graph (flattenSCC, stronglyConnComp)
+import Data.List (find)
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Lazy as ML
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as M
+import Data.Text (Text)
+import Data.UUID (UUID)
+
+import Amount (readAmount)
+import Data.Indexing (groupInOrder)
+import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
+import Database.ActivityEntry (ActivityEntry, EntryText (..), parseKind, readEntry)
+import Database.Line (Bought, ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, lookupUnit, productLine, supplierLine, treatmentLine, unitConfigOf, unitRefusal, unitRowsOf)
+import Database.RecipeFile
+import Expr (CellRef (OwnColumn), Dialect (Volca), FormulaOf (..), RecipeLeaf (..), describeRefusal, evaluateFormula, fillFormula)
+import Types (Activity, BioDirection (..), BioFlowDB, BiosphereFlow (..), Exchange, ProcessRef (..), TechFlowDB, TechRole (ReferenceProduct), TechnosphereFlow (..), Unit (..), WasteFlow (..), WasteFlowDB)
+import UnitConversion (convertUnit, unitKey)
+
+-- | The units and the flows of the database that holds the model.
+data Vocabulary = Vocabulary
+    { vcUnits :: !UnitTable
+    , vcTech :: !TechFlowDB
+    , vcBio :: !BioFlowDB
+    , vcWaste :: !WasteFlowDB
+    }
+
+-- | Why a variant is not a process, in words. Two variants blocked by one cell are blocked by one reason.
+newtype Blocking = Blocking {blockingText :: Text}
+    deriving newtype (Eq, Ord, Show)
+
+-- | What was computed, or everything that kept it from being.
+type Known = Validation (NonEmpty Blocking)
+
+blocked :: Text -> Known a
+blocked = failure . Blocking
+
+-- | A reason is said once, however many cells of one variant meet it.
+settled :: Known a -> Either (NonEmpty Blocking) a
+settled = first NE.nub . toEither
+
+-- | A supplier or a flow the model names in words only.
+notFound :: Either SupplierKey FlowKey -> Blocking
+notFound = \case
+    Left (SupplierKey key) -> Blocking ("suppliers.csv, " <> key <> ": no process is recorded")
+    Right (FlowKey key) -> Blocking ("flows.csv, " <> key <> ": no flow is recorded")
+
+-- ---------------------------------------------------------------------------
+-- The cells
+-- ---------------------------------------------------------------------------
+
+-- | A row, with the table it is in.
+data At = At
+    { atTable :: !TableName
+    , atRow :: !TableRow
+    }
+
+-- | A model whose rows are found by their name, and those of a list by the variant they are for.
+data Indexed = Indexed
+    { ixSheets :: !Sheets
+    , ixRows :: !(Map TableName (Map RowKey TableRow))
+    , ixVariants :: !(Map Variant (Recipe, At))
+    , ixOwned :: Map (TableName, TableName) (Map RowKey (NonEmpty At))
+    -- ^ By list and by table that gives variants. Left lazy: most pairs are never read.
+    }
+
+indexed :: RecipeBook -> Indexed
+indexed book =
+    Indexed
+        { ixSheets = sheets
+        , ixRows = rows
+        , ixVariants =
+            M.fromDistinctAscList
+                [ (Variant name key, (recipe, At (rcVariants recipe) row))
+                | (name, recipe) <- M.toAscList (shRecipes sheets)
+                , (key, row) <- foldMap M.toAscList (M.lookup (rcVariants recipe) rows)
+                ]
+        , ixOwned =
+            ML.fromList
+                [ ((list, owner), groupInOrder [(RowKey (cellText column (trCells row)), At list row) | row <- tbRows table])
+                | (list, table) <- M.toList (shTables sheets)
+                , tbShape table /= Keyed
+                , owner@(TableName own) <- nubOrd (map rcVariants (M.elems (shRecipes sheets)))
+                , let column = ColumnName own
+                , column `elem` tbColumns table
+                ]
+        }
+  where
+    sheets :: Sheets
+    sheets = bookSheets book
+
+    rows :: Map TableName (Map RowKey TableRow)
+    rows = M.map (\table -> M.fromList [(trName row, row) | row <- tbRows table]) (shTables sheets)
+
+placeOf :: Indexed -> At -> Text
+placeOf model at = rowPlace (atTable at) (maybe Keyed tbShape (M.lookup (atTable at) (shTables (ixSheets model)))) (trName (atRow at))
+
+-- | What a cell holds, once something is written in it.
+filledIn :: Indexed -> ColumnName -> At -> Known Text
+filledIn model column@(ColumnName name) at = case cellText column (trCells (atRow at)) of
+    "" -> blocked (placeOf model at <> ": " <> name <> " is empty")
+    text -> pure text
+
+-- | The rows a name is looked for in, and the values the recipe computes for the variant.
+data Scope = Scope
+    { scNearest :: ![At]
+    -- ^ The rows of the lists being read, the innermost first.
+    , scVariant :: !At
+    , scComputed :: Map Text (Known Double)
+    -- ^ Left lazy: these values read each other, and only those a line reads are computed.
+    }
+
+scopeOf :: Indexed -> Recipe -> At -> Scope
+scopeOf model recipe variant = scope
+  where
+    scope :: Scope
+    scope = Scope{scNearest = [], scVariant = variant, scComputed = ML.map (valueOf model scope) (rcComputed recipe)}
+
+atHand :: Scope -> [At]
+atHand scope = scNearest scope <> [scVariant scope]
+
+-- | The scope of each row that a list holds for the variant.
+within :: Indexed -> Scope -> TableName -> [Scope]
+within model scope list =
+    [ scope{scNearest = row : scNearest scope}
+    | rows <- foldMap pure (M.lookup (list, atTable variant) (ixOwned model))
+    , row <- foldMap NE.toList (M.lookup (trName (atRow variant)) rows)
+    ]
+  where
+    variant :: At
+    variant = scVariant scope
+
+-- | The text a name leads to. A row that is not there was refused when the model was read.
+textAt :: Indexed -> Scope -> Found -> Known Text
+textAt model scope = \case
+    FoundHere table column -> here table `andThen` filledIn model column
+    FoundThrough table there@(TableName key) column -> here table `andThen` filledIn model (ColumnName key) `andThen` rowNamed there `andThen` filledIn model column
+    FoundEverywhere table column -> present table (snd <$> (M.lookupMin =<< M.lookup table (ixRows model))) `andThen` filledIn model column
+  where
+    here :: TableName -> Known At
+    here table = present table (atRow <$> find ((== table) . atTable) (atHand scope))
+
+    rowNamed :: TableName -> Text -> Known At
+    rowNamed table key = present table (M.lookup (RowKey key) =<< M.lookup table (ixRows model))
+
+    present :: TableName -> Maybe TableRow -> Known At
+    present table@(TableName name) = maybe (blocked (name <> ".csv does not hold the row that is read")) (pure . At table)
+
+-- | The value of a formula, or every empty cell it names, in the branch it does not take too.
+valueOf :: Indexed -> Scope -> FormulaOf RecipeLeaf -> Known Double
+valueOf model scope formula = traverse leaf formula `andThen` solved
+  where
+    leaf :: RecipeLeaf -> Known Double
+    leaf = \case
+        Cell ref -> number scope ref
+        Total list summed -> sum <$> traverse (\row -> traverse (number row) summed `andThen` solved) (within model scope (TableName list))
+
+    number :: Scope -> CellRef -> Known Double
+    number at ref = case valuedBy (shTables (ixSheets model)) (scComputed at) (map atTable (atHand at)) ref of
+        Left why -> blocked why
+        Right (Computed value) -> value
+        Right (FromTable found) -> textAt model at found `andThen` \text -> maybe (blocked (text <> " is not a number")) pure (readAmount text)
+
+    solved :: FormulaOf Double -> Known Double
+    solved = either (blocked . describeRefusal) pure . evaluateFormula Volca M.empty . fillFormula Literal
+
+-- ---------------------------------------------------------------------------
+-- What a variant is called
+-- ---------------------------------------------------------------------------
+
+-- | What a process says of itself, and what it makes. Its identifier comes from these texts.
+data Described = Described
+    { dsTexts :: !ProcessTexts
+    , dsProduct, dsUnit :: !Text
+    }
+
+-- | Every variant of the model, or what keeps its texts from being written.
+described :: RecipeBook -> Map Variant (Either (NonEmpty Blocking) Described)
+described book = M.mapWithKey (\variant -> settled . uncurry (describedAs model (vrRecipe variant))) (ixVariants model)
+  where
+    model :: Indexed
+    model = indexed book
+
+describedAs :: Indexed -> RecipeName -> Recipe -> At -> Known Described
+describedAs model name recipe variant =
+    (\texts made -> Described{dsTexts = texts, dsProduct = made, dsUnit = rpUnit (rcProduct recipe)})
+        <$> (ProcessTexts <$> text (rcProcess recipe) <*> text (rcPlace recipe) <*> traverse text (rcDescription recipe) <*> traverse entry (rcEntries recipe))
+        <*> text (rpName (rcProduct recipe))
+  where
+    text :: Template -> Known Text
+    text = fillTemplate (\column -> filledIn model column variant)
+
+    entry :: EntryTemplate -> Known ActivityEntry
+    entry stated =
+        text (enValue stated) `andThen` \value ->
+            case parseKind (enKind stated) of
+                Nothing -> blocked (saidAt name (enKind stated) "a process states no such list")
+                Just kind -> either (blocked . saidAt name (enKind stated)) pure (readEntry (EntryText kind (enName stated) (Just value)))
+
+-- | What is said at one place of a recipe.
+saidAt :: RecipeName -> Text -> Text -> Text
+saidAt (RecipeName name) place said = name <> ".toml, " <> place <> ": " <> said
+
+-- ---------------------------------------------------------------------------
+-- What a line reaches
+-- ---------------------------------------------------------------------------
+
+-- | A variant to compute, and what the caller already knows of it.
+data VariantAsked = VariantAsked
+    { vaProcess :: !(Either (NonEmpty Blocking) ProcessRef)
+    -- ^ Its identifier, or what keeps it from having one: a name that cannot be written, a check that fails.
+    , vaWithheld :: !(Map SupplierKey Blocking)
+    -- ^ The suppliers it may not use for an amount other than zero.
+    }
+
+data Context = Context
+    { cxVocabulary :: !Vocabulary
+    , cxModel :: !Indexed
+    , cxAsked :: !(Map Variant VariantAsked)
+    }
+
+-- | Why a line counts for nothing though its amount is not zero. Each one is told.
+data NotCounted
+    = WrittenNone !CellReason
+    | CountedElsewhere !CellReason
+    | -- | The other lines of the same supplier, or of the same flow, take it back.
+      Cancelled
+    deriving (Eq, Show)
+
+data Supplier = Recorded !SupplierId | OfModel !Variant
+
+data Way
+    = Supplied !Taken !Supplier
+    | Exchanged !BioDirection !BiosphereFlow
+
+-- | What a line reaches, and the unit it is counted in there.
+data Reached = Reached
+    { reWay :: !Way
+    , reNamedBy :: !(Maybe SupplierKey)
+    , reCalled :: !Text
+    , reUnit :: !(UUID, Text)
+    }
+
+reach :: Context -> Scope -> LineTarget -> Known (Either NotCounted Reached)
+reach context scope = \case
+    Emits ref -> pointed FlowKey (flow Emission) ref
+    Draws ref -> pointed FlowKey (flow Resource) ref
+    Buys taken (FromCell ref) -> pointed SupplierKey (supplier taken) ref
+    Buys taken (FromRecipe recipe column) -> case column of
+        Nothing -> Right <$> making taken (Variant recipe (trName (atRow (scVariant scope))))
+        Just (ColumnName which) -> pointed RowKey (making taken . Variant recipe) (OwnColumn which)
+  where
+    Vocabulary{vcUnits = units, vcTech = techFlows, vcBio = bioFlows, vcWaste = wasteFlows} = cxVocabulary context
+    model = cxModel context
+    sheets = ixSheets model
+
+    pointed :: (Text -> key) -> (key -> Known Reached) -> CellRef -> Known (Either NotCounted Reached)
+    pointed key found ref =
+        either blocked (textAt model scope) (whereIs (shTables sheets) (map atTable (atHand scope)) ref) `andThen` \text -> case readCell key text of
+            Left word -> blocked (word <> " is written without its reason")
+            Right (None why) -> pure (Left (WrittenNone why))
+            Right (Elsewhere why) -> pure (Left (CountedElsewhere why))
+            Right (Points named) -> Right <$> found named
+
+    flow :: BioDirection -> FlowKey -> Known Reached
+    flow direction key@(FlowKey called) = case flId =<< M.lookup key (shFlows sheets) of
+        Nothing -> failure (notFound (Right key))
+        Just found -> case M.lookup found bioFlows of
+            Nothing -> blocked ("flows.csv, " <> called <> ": it is not a flow of this database")
+            Just held -> Reached (Exchanged direction held) Nothing called <$> unitRow ("flows.csv, " <> called) (bfUnitId held)
+
+    supplier :: Taken -> SupplierKey -> Known Reached
+    supplier taken key@(SupplierKey called) = case M.lookup key (shSuppliers sheets) of
+        Just (Made variant) -> (\reached -> reached{reNamedBy = Just key}) <$> making taken variant
+        Just (Ordinary _ (Just found)) -> case productUnit taken (siProduct found) of
+            Nothing -> blocked ("suppliers.csv, " <> called <> ": its product is not a flow of this database")
+            Just unit -> Reached (Supplied taken (Recorded found)) (Just key) called <$> unitRow ("suppliers.csv, " <> called) unit
+        Just (Ordinary _ Nothing) -> failure (notFound (Left key))
+        Nothing -> failure (notFound (Left key))
+
+    -- A waste line carries a flow of the waste table, whatever its treatment declares.
+    productUnit :: Taken -> UUID -> Maybe UUID
+    productUnit taken made = case taken of
+        AsInput -> tfUnitId <$> M.lookup made techFlows
+        AsWaste -> wfUnitId <$> M.lookup made wasteFlows
+
+    making :: Taken -> Variant -> Known Reached
+    making taken variant@Variant{vrRecipe = recipe@(RecipeName called)} = case M.lookup variant (ixVariants model) of
+        Nothing -> failure (noVariant variant)
+        Just (bought, _) -> Reached (Supplied taken (OfModel variant)) Nothing called <$> unitNamed units (saidAt recipe "product") (rpUnit (rcProduct bought))
+
+    unitRow :: Text -> UUID -> Known (UUID, Text)
+    unitRow place unit = maybe (blocked (place <> ": its unit is not one of this database")) (\row -> pure (unit, unitName row)) (M.lookup unit (unitRowsOf units))
+
+unitNamed :: UnitTable -> (Text -> Text) -> Text -> Known (UUID, Text)
+unitNamed units said stated = maybe (blocked (said (unitRefusal units stated))) pure (lookupUnit units stated)
+
+noVariant :: Variant -> Blocking
+noVariant (Variant (RecipeName recipe) (RowKey key)) = Blocking ("the model has no variant " <> key <> " of " <> recipe)
+
+-- | One line of a recipe for one variant, or for one row of the list it repeats over.
+data Given = Given
+    { gvLine :: !RecipeLine
+    , gvStated :: !Double
+    , gvCounts :: !(Either NotCounted Counted)
+    }
+
+-- | What is reached, and the amount in the unit it is counted in there.
+data Counted = Counted !Reached !Double
+
+given :: Context -> RecipeName -> RecipeLine -> Scope -> Known Given
+given context recipe line scope =
+    ((,) <$> reach context scope (rlTarget line) <*> ((,) <$> amount <*> unitNamed units said (rlUnit line))) `andThen` \(reached, (stated, (_, unit))) ->
+        Given line stated <$> traverse (counted stated unit) reached
+  where
+    units :: UnitTable
+    units = vcUnits (cxVocabulary context)
+
+    said :: Text -> Text
+    said = let LineName name = rlName line in saidAt recipe ("line " <> name)
+
+    amount :: Known Double
+    amount = valueOf (cxModel context) scope (rlAmount line) `andThen` \x -> if isNaN x || isInfinite x then blocked (said "the amount is not a finite number") else pure x
+
+    counted :: Double -> Text -> Reached -> Known Counted
+    counted stated unit reached = maybe (blocked (said (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))) (pure . Counted reached) (inUnit unit (snd (reUnit reached)) stated)
+
+    inUnit :: Text -> Text -> Double -> Maybe Double
+    inUnit from to x
+        | unitKey (unitConfigOf units) from == unitKey (unitConfigOf units) to = Just x
+        | otherwise = convertUnit (unitConfigOf units) from to x
+
+-- ---------------------------------------------------------------------------
+-- The processes
+-- ---------------------------------------------------------------------------
+
+data Generated = Generated
+    { gnReady :: !(Map Variant GeneratedProcess)
+    , gnBlocked :: !(Map Variant (NonEmpty Blocking))
+    , gnUncounted :: ![Uncounted]
+    -- ^ What the lines of the processes leave out.
+    }
+
+data GeneratedProcess = GeneratedProcess
+    { gpProcess :: !ProcessRef
+    , gpActivity :: !Activity
+    }
+
+-- | A line that gives nothing to its process, with the amount and the unit its recipe states.
+data Uncounted = Uncounted
+    { ucVariant :: !Variant
+    , ucLine :: !LineName
+    , ucWhy :: !NotCounted
+    , ucAmount :: !Double
+    , ucUnit :: !Text
+    }
+    deriving (Eq, Show)
+
+-- | A variant taken by itself: whether the ones it buys from are ready is not known yet.
+data Worked = Worked
+    { wkProcess :: !(Known GeneratedProcess)
+    , wkBuysFrom :: ![Variant]
+    , wkUncounted :: ![Uncounted]
+    }
+
+{- | The variants asked for, and no other. One that buys, for an amount other than
+zero, from one that is blocked is blocked too, by the same reasons. Two that buy
+from each other do not block each other.
+-}
+generate :: Vocabulary -> RecipeBook -> Map Variant VariantAsked -> Generated
+generate vocabulary book asked =
+    Generated
+        { gnReady = ready
+        , gnBlocked = stopped
+        , gnUncounted = concatMap wkUncounted (M.elems (M.intersection worked ready))
+        }
+  where
+    worked :: Map Variant Worked
+    worked = M.mapWithKey (work Context{cxVocabulary = vocabulary, cxModel = indexed book, cxAsked = asked}) asked
+
+    reasons :: Map Variant [Blocking]
+    reasons = spread (M.map (\one -> (either NE.toList (const []) (settled (wkProcess one)), wkBuysFrom one)) worked)
+
+    (stopped, ready) = M.mapEitherWithKey (\variant one -> maybe (settled (wkProcess one)) Left (NE.nonEmpty (M.findWithDefault [] variant reasons))) worked
+
+-- | The reasons of each, with those of all it buys from, however far.
+spread :: Map Variant ([Blocking], [Variant]) -> Map Variant [Blocking]
+spread own = foldl' settle M.empty (map flattenSCC (stronglyConnComp [((variant, reasons), variant, bought) | (variant, (reasons, bought)) <- M.toList own]))
+  where
+    -- Those that buy from each other, once all the others they buy from are known.
+    settle :: Map Variant [Blocking] -> [(Variant, [Blocking])] -> Map Variant [Blocking]
+    settle known members = M.union known (M.fromList [(variant, shared) | (variant, _) <- members])
+      where
+        shared :: [Blocking]
+        shared = nubOrd (concatMap snd members <> [why | (variant, _) <- members, bought <- foldMap snd (M.lookup variant own), why <- M.findWithDefault [] bought known])
+
+work :: Context -> Variant -> VariantAsked -> Worked
+work context variant asked = case M.lookup variant (ixVariants model) of
+    Nothing -> Worked{wkProcess = failure (noVariant variant), wkBuysFrom = [], wkUncounted = []}
+    Just (recipe, row) ->
+        let name = vrRecipe variant
+            scope = scopeOf model recipe row
+            (problems, gives) = partitionEithers [toEither (given context name line at) | line <- rcLines recipe, at <- maybe [scope] (within model scope) (rlForEach line)]
+            counted = [one | Given{gvCounts = Right one@(Counted _ amount)} <- gives, amount /= 0]
+            made = rcProduct recipe
+         in Worked
+                { wkProcess =
+                    (\ref called unit inventory -> GeneratedProcess ref (buildActivity (dsTexts called) (snd unit) (productLine ReferenceProduct ref (Quantity (rpAmount made) (fst unit) Nothing) : inventory)))
+                        <$> named asked
+                        <*> describedAs model name recipe row
+                        <*> unitNamed (vcUnits (cxVocabulary context)) (saidAt name "product") (rpUnit made)
+                        <* refusing (concatMap NE.toList problems) ()
+                        <*> traverse exchange counted
+                , wkBuysFrom = [bought | Counted Reached{reWay = Supplied _ (OfModel bought)} _ <- counted]
+                , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = Left why} <- gives]
+                }
+  where
+    model :: Indexed
+    model = cxModel context
+
+    named :: VariantAsked -> Known ProcessRef
+    named = either Failure Success . vaProcess
+
+    exchange :: Counted -> Known Exchange
+    exchange (Counted reached amount) =
+        refusing [why | Just key <- [reNamedBy reached], Just why <- [M.lookup key (vaWithheld asked)]] ()
+            *> case reWay reached of
+                Exchanged direction flow -> pure (flowLine flow direction amount Nothing)
+                Supplied taken supplier -> (\ref -> lineOf taken (boughtFrom ref) (Quantity amount (fst (reUnit reached)) Nothing)) <$> refOf supplier
+
+    lineOf :: Taken -> Bought -> Quantity -> Exchange
+    lineOf = \case
+        AsInput -> supplierLine
+        AsWaste -> treatmentLine
+
+    refOf :: Supplier -> Known ProcessRef
+    refOf = \case
+        Recorded found -> pure (ProcessRef (siActivity found) (siProduct found))
+        OfModel bought@(Variant (RecipeName recipe) (RowKey key)) -> maybe (blocked (recipe <> ", " <> key <> ": no process is made of it")) named (M.lookup bought (cxAsked context))

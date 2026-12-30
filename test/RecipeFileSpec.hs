@@ -195,6 +195,7 @@ recipes = describe "RecipeFile recipes" $ do
         , (farm "variants = \"chain\"" "variants = \"chains\"", "farm.toml: no table is named chains")
         , (farm "variants = \"chain\"" "variants = \"common\"", "farm.toml: common.csv has no column common, which names each variant")
         , (changed "chain.csv" ",seed," ",quantity," chainFiles, "farm.toml, line fertilisers: quantity is in chain.csv and in fertiliser_use.csv")
+        , (farm "quantity / yield\"" "quantity / total(fertiliser_use; quantity)\"", "farm.toml, line fertilisers: for_each already goes over fertiliser_use.csv, so no total can be taken over it there: put the total in [computed]")
         , (ginning "\"fibre * price_fibre / (fibre" "\"fibre_share * price_fibre / (fibre", "ginning.toml: fibre_share needs its own value")
         , (ginning "fibre_share = " "fibre = ", "ginning.toml: fibre is a computed value and a column of chain.csv")
         , (ginning "fibre_share = " "\"fibre share\" = ", "ginning.toml: a computed value is named with letters, digits and _, not fibre share")
