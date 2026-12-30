@@ -1,0 +1,1 @@
+- A process says, in `writtenHere` (pyvolca's `ActivityDetail.written_here`), whether it was written in Volca or read from a file. Only the first can be given other products with `setProducts`, so a client can offer that change where it is taken (wire revision 168).

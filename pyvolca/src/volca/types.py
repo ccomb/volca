@@ -2626,6 +2626,10 @@ class ActivityDetail:
     """What the database's process model computes the process from: it is
     corrected in the files of the model. ``None`` on a process written or read
     from files, and against an engine older than wire revision 169."""
+    written_here: bool | None = None
+    """``True`` for a process written in Volca, ``False`` for one read from a file,
+    which :meth:`Client.set_products` refuses; ``None`` against an engine older
+    than wire revision 168, which does not say."""
 
     @classmethod
     def from_json(cls, d: dict) -> "ActivityDetail":
@@ -2653,6 +2657,7 @@ class ActivityDetail:
             quality_rating=dict(pfa.get("qualityRating") or {}),
             whole_process=WholeProcess.from_json(pfa["wholeProcess"]) if pfa.get("wholeProcess") else None,
             made_by=RecipeVariant.from_json(pfa["madeBy"]) if pfa.get("madeBy") else None,
+            written_here=pfa.get("writtenHere"),
         )
 
     @property

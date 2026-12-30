@@ -2393,6 +2393,8 @@ processes a model computes that went to the flow filed elsewhere, and the
 @recipes@ of a database, its process model: the files it keeps, written by a
 map from their names to their texts, and what was made of them, and the
 @madeBy@ of a process, the recipe and the row it is computed from;
+revision 168: the @writtenHere@ of a process, false when it was read from a
+file: @setProducts@ refuses such a process;
 revision 167: a process of several products, kept as its author wrote it, read
 whole by the bare identifier of its activity, the @wholeProcess@ of a process,
 which names the one it comes from and what it is shared by, the

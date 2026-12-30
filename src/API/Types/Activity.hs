@@ -682,6 +682,7 @@ data ActivityForAPI = ActivityForAPI
     , pfaNativeId :: Maybe NativeProcessId -- The identifier the source gave the dataset block this came out of (SimaPro's "Process identifier", EcoSpold 1's dataset number); Nothing when the format has none, and when the format's identifier is the activity UUID the process id already spells
     , pfaWholeProcess :: Maybe WholeProcessAPI -- Set on a whole process and on the process of each of its products; Nothing on any other
     , pfaMadeBy :: Maybe VariantAPI -- What the database's process model computes it from; Nothing on a process written or read from files
+    , pfaWrittenHere :: Bool -- Written in Volca, whose name and place give it its identifier, rather than read from a file: only such a process can be given other products
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivityForAPI)

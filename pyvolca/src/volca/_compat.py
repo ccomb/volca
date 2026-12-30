@@ -47,6 +47,9 @@ report, the ``lostSuppliers`` count of ``get_setup()``, and what ``relink()``
 says of the suppliers a process model recorded, and which recipe computes a
 process, which ``ActivityDetail.made_by`` reads, and the model itself, which
 ``get_recipes()`` and ``write_recipes()`` read and write;
+revision 168 says of a
+process whether it was written in Volca or read from a file, which
+``ActivityDetail.written_here`` reads;
 revision 167 let
 a process state every product it makes, which ``ActivityInput.products`` sends,
 and be given others, which ``set_products()`` asks; it reads a process of
