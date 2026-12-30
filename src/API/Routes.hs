@@ -2383,7 +2383,9 @@ found in, @null@ for the one that holds the line, and the reasons
 @recorded_in_several@ of a supplier that several databases hold and the one it
 was found in does not, and @supplier_lost@ of one that no database holds any
 more, which refuses a score, and the @lostSuppliers@ of a database's settings,
-which counts these: they keep no database from being ready;
+which counts these: they keep no database from being ready, and what a relink
+says of the suppliers a process model recorded: @kept@, @elsewhere@, @several@
+and @lost@;
 revision 167: a process of several products, kept as its author wrote it, read
 whole by the bare identifier of its activity, the @wholeProcess@ of a process,
 which names the one it comes from and what it is shared by, the

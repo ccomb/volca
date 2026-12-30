@@ -217,9 +217,36 @@ data RelinkResponse = RelinkResponse
     , rrUnresolvedAfter :: Int
     , rrCrossDBLinks :: Int
     , rrDependsOn :: [Text]
+    , rrKept :: [Text]
+    {- ^ Suppliers of the process model that the mapping names and does not
+    move: one found once is found again by its identifier alone, and changed
+    in @suppliers.csv@.
+    -}
+    , rrElsewhere :: [SupplierElsewhere]
+    -- ^ Suppliers of the process model found in another database than the one recorded, whose amounts may differ
+    , rrSeveral :: [SupplierInSeveral]
+    -- ^ Suppliers of the process model that several databases hold and the one recorded does not: none is linked
+    , rrLost :: [Text]
+    -- ^ Suppliers of the process model that no database holds any more
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RelinkResponse)
+
+-- | A row of @suppliers.csv@ whose process another database than the one recorded holds.
+data SupplierElsewhere = SupplierElsewhere
+    { selSupplier :: Text
+    , selDatabase :: Text
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierElsewhere)
+
+-- | A row of @suppliers.csv@ whose process several databases hold, the one recorded not among them.
+data SupplierInSeveral = SupplierInSeveral
+    { sisSupplier :: Text
+    , sisDatabases :: [Text]
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierInSeveral)
 
 {- | Request body for the relink endpoint. Both fields absent (an empty @{}@
 body) means a plain relink – re-resolve links within the existing pin. Both

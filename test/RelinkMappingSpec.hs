@@ -16,9 +16,14 @@ contradicts it.
 -}
 module RelinkMappingSpec (spec) where
 
+import Control.Monad (void)
+import Data.Aeson (Value, object, toJSON, withObject, (.:), (.=))
+import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString.Lazy.Char8 as BLC
+import Data.Foldable (for_)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
@@ -26,6 +31,7 @@ import qualified Data.UUID as UUID
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
+import API.DatabaseHandlers (relinkResponse)
 import Database.CrossLinking (
     AliasKey (..),
     AliasMap (..),
@@ -35,6 +41,7 @@ import Database.CrossLinking (
     Direction (..),
     IndexedDatabase,
     LinkingContext (..),
+    ModelLinks (..),
     SupplierQuery (..),
     UnitBridge (..),
     buildIndexedDatabase,
@@ -44,19 +51,26 @@ import Database.CrossLinking (
     findSupplierInIndexedDBs,
     lookupAlias,
  )
+import Database.Edit (copyDatabase)
 import Database.Loader (CrossDBLinkingStats (..), GapEntry (..), GapReason (..), GapReport (..), gapReportInPreparation, relinkSimpleDatabase)
+import Database.Manager (DatabaseManager, DependencyEdit (..), RelinkResult (..), addDependencyToStaged, finalizeDatabase, getMergedUnitConfig, relinkDatabase, relinkDatabaseWithMapping, removeDependencyFromStaged)
+import Database.Rebuild (insertActivities)
+import Database.RecipeFile (SupplierKey)
 import Database.RelinkMapping (
     AliasRow (..),
     buildAliasMap,
     parseAliasCSV,
     parseAliasMap,
+    readSupplierMapping,
  )
+import RecipeFixture
 import SynonymDB (emptySynonymDB)
 import TestHelpers (kgUnit, mkActivity, mkTechFlow, reference, shippedHierarchy, techInput, units)
 import Types (
     Activity (..),
     BlockerReason (..),
     CrossDBLink (..),
+    Database (..),
     Exchange (..),
     GeographyPolicy (..),
     LinkBlocker (..),
@@ -220,8 +234,87 @@ isLeft' = either (const True) (const False)
 
 -- ---------------------------------------------------------------------------
 
+-- | What a relink says of a model none of whose suppliers moved.
+nothingSaid :: ModelLinks
+nothingSaid = ModelLinks{mlKept = [], mlElsewhere = M.empty, mlSeveral = M.empty, mlLost = []}
+
+modelSpec :: Spec
+modelSpec = describe "a relink of a database that holds a process model" $ do
+    it "leaves in place a recorded supplier that the mapping names, and says so" $
+        withModel $ \manager -> do
+            before <- heldModel manager
+            mapping <- getMergedUnitConfig manager >>= \units' -> built (readSupplierMapping units' "source_product,target_product\ncompost,urea\n")
+            saidOf (relinkDatabaseWithMapping manager "model" "background" mapping) `shouldReturn` nothingSaid{mlKept = ["compost"]}
+            (S.fromList . dbCrossDBLinks <$> heldModel manager) `shouldReturn` S.fromList (dbCrossDBLinks before)
+
+    it "says of each supplier which other database it was found in" $
+        withModel $ \manager -> do
+            before <- heldModel manager
+            (void <$> copyDatabase manager "background" "renamed") `shouldReturn` Right ()
+            dependingOn manager ["renamed"]
+            (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid{mlElsewhere = M.fromList [(key, "renamed") | key <- everySupplier]}
+            (S.fromList . dbCrossDBLinks <$> heldModel manager) `shouldReturn` S.fromList [link{cdlSourceDatabase = "renamed"} | link <- dbCrossDBLinks before]
+
+    it "names every supplier no database holds any more, then none once it is back" $
+        withModel $ \manager -> do
+            before <- heldModel manager
+            dependingOn manager []
+            (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid{mlLost = everySupplier}
+            (void <$> addDependencyToStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
+            (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid
+            (S.fromList . dbCrossDBLinks <$> heldModel manager) `shouldReturn` S.fromList (dbCrossDBLinks before)
+
+    it "names a lost supplier that no process made reads" $
+        withModelBeside background{sdbActivities = M.delete (prActivity gridTrRef, prProduct gridTrRef) (sdbActivities background)} (modelDb chainRecipes) $ \manager ->
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid{mlLost = ["grid_tr"]}
+
+    it "looks for a supplier of the same database there, and nowhere else" $ do
+        let boughtHere = modelDb (madeOf (buyingHere diggerRef chainFiles) chainMade)
+            said holding = withModelBeside background holding (\manager -> saidOf (relinkDatabase manager "model"))
+        said (boughtHere >>= insertActivities fixtureUnits [digging]) `shouldReturn` nothingSaid
+        said boughtHere `shouldReturn` nothingSaid{mlLost = ["compost"]}
+
+    it "names the databases that all answer for a supplier, before the database opens" $
+        withModel $ \manager -> do
+            for_ ["release-1", "release-2"] $ \release -> (void <$> copyDatabase manager "background" release) `shouldReturn` Right ()
+            dependingOn manager ["release-1", "release-2"]
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid{mlSeveral = M.fromList [(key, "release-1" :| ["release-2"]) | key <- everySupplier]}
+
+    it "has nothing to say where there is no model" $
+        withModel $ \manager ->
+            saidOf (relinkDatabase manager "background") `shouldReturn` nothingSaid
+
+    it "answers four lists, empty where there is nothing to say" $
+        withModel $ \manager -> do
+            result <- relinkDatabase manager "model" >>= built
+            let answer said = toJSON (relinkResponse result{rresModel = said})
+                lists value = [parseMaybe (withObject "the answer" (.: key)) value | key <- ["kept", "elsewhere", "several", "lost"]] :: [Maybe Value]
+            lists (answer nothingSaid) `shouldBe` replicate 4 (Just (toJSON ([] :: [Text])))
+            lists (answer ModelLinks{mlKept = ["compost"], mlElsewhere = M.singleton "urea" "renamed", mlSeveral = M.singleton "lorry" ("release-1" :| ["release-2"]), mlLost = ["grid_tr"]})
+                `shouldBe` [ Just (toJSON ["compost" :: Text])
+                           , Just (toJSON [object ["supplier" .= ("urea" :: Text), "database" .= ("renamed" :: Text)]])
+                           , Just (toJSON [object ["supplier" .= ("lorry" :: Text), "databases" .= ["release-1" :: Text, "release-2"]]])
+                           , Just (toJSON ["grid_tr" :: Text])
+                           ]
+  where
+    everySupplier :: [SupplierKey]
+    everySupplier = ["compost", "grid_in", "grid_tr", "lorry", "lpg_heat", "urea"]
+
+    saidOf :: IO (Either Text RelinkResult) -> IO ModelLinks
+    saidOf relinking = rresModel <$> (relinking >>= built)
+
+    -- Change on the settings page what the model buys from, which was the background alone.
+    dependingOn :: DatabaseManager -> [Text] -> Expectation
+    dependingOn manager names = do
+        for_ names $ \name -> (void <$> addDependencyToStaged manager (DependencyEdit "model" name)) `shouldReturn` Right ()
+        (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
+
 spec :: Spec
 spec = do
+    modelSpec
     describe "alias CSV loading" $ do
         it "parses source/target columns and builds the map" $ do
             -- The source name contains a comma, so it must be CSV-quoted.

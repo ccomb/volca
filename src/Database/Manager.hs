@@ -465,7 +465,7 @@ import Data.JournalFile (Entry (..), readEntries)
 import Data.VisibleFiles (visibleEntries)
 import Database.Arrival (Arrival, arrivalFile, readArrival)
 import Database.Author (AuthorContext (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), editingContext, flowNamed, isAuthoredBioFlow, withStatedUnits)
-import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, keyedAsOpenLca, linkingContext)
+import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), ModelLinks (..), buildIndexedDatabaseFromDB, keyedAsOpenLca, linkingContext, modelLinks)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
@@ -4216,6 +4216,7 @@ data RelinkResult = RelinkResult
     redundant work, e.g. the explicit cache write in 'finalizeDatabase'
     is suppressed when the relink already saved.
     -}
+    , rresModel :: !ModelLinks
     }
     deriving (Show, Eq)
 
@@ -4269,10 +4270,14 @@ relinkPlan RelinkInputs{..} =
                 , rresCrossDBLinks = length newLinks
                 , rresDepsLoaded = newDeps
                 , rresLinksChanged = linksChanged
+                , rresModel = modelLinks riContext holds (dbRecipes riDatabase)
                 }
         , roCacheChanged = linksChanged || depsChanged
         }
   where
+    holds :: VT.ProcessRef -> Bool
+    holds ref = isJust (VT.findProcessId riDatabase (VT.prActivity ref) (VT.prProduct ref))
+
     simple :: SimpleDatabase
     simple = toSimpleDatabase riDatabase
 
@@ -4414,13 +4419,14 @@ relinkStaged manager dbName chosen = withLogScope dbName $ runExceptT $ do
         except (admission configs (sdConfig staged) dep)
         ExceptT (refuseLoop manager (DependencyEdit dbName dep))
     let pinnedDeps = withChosenDep (sdSelectedDeps staged)
-    newStats <- liftIO $ stagedLinks manager mapping StagedRelink{srStaged = staged, srIndexedDbs = indexedDbs, srNewDeps = pinnedDeps}
+    context <- liftIO $ stagedContext manager mapping StagedRelink{srStaged = staged, srIndexedDbs = indexedDbs, srNewDeps = pinnedDeps}
+    let newStats = stagedLinks context staged
     liftIO $
         atomically $
             modifyTVar'
                 (dmStagedDbs manager)
                 (M.insert dbName (withRelinkedDeps pinnedDeps mapping newStats staged))
-    pure (relinkResult staged pinnedDeps newStats)
+    pure (relinkResult context staged pinnedDeps newStats)
   where
     -- A mapping relink pins the dependency it retargets, once.
     withChosenDep :: [Text] -> [Text]
@@ -4428,8 +4434,8 @@ relinkStaged manager dbName chosen = withLogScope dbName $ runExceptT $ do
         Just dep | dep `notElem` selected -> dep : selected
         _ -> selected
 
-    relinkResult :: StagedDatabase -> [Text] -> Loader.CrossDBLinkingStats -> RelinkResult
-    relinkResult staged pinnedDeps newStats =
+    relinkResult :: LinkingContext -> StagedDatabase -> [Text] -> Loader.CrossDBLinkingStats -> RelinkResult
+    relinkResult context staged pinnedDeps newStats =
         RelinkResult
             { rresDbName = dbName
             , rresUnresolvedBefore = unresolvedCount (sdLinkingStats staged)
@@ -4437,7 +4443,11 @@ relinkStaged manager dbName chosen = withLogScope dbName $ runExceptT $ do
             , rresCrossDBLinks = length (Loader.cdlLinks newStats)
             , rresDepsLoaded = pinnedDeps
             , rresLinksChanged = not (sameSet (Loader.cdlLinks newStats) (sdCrossDBLinks staged))
+            , rresModel = modelLinks context holds (sdRecipes staged)
             }
+      where
+        holds :: VT.ProcessRef -> Bool
+        holds ref = M.member (VT.prActivity ref, VT.prProduct ref) (sdbActivities (sdSimpleDB staged))
 
 {- | Shared relink core. Candidates are the database's full declared pin
 ('dbDependsOn'); relink recomputes the links within it but never grows or
@@ -6198,20 +6208,22 @@ stagedWithin :: DatabaseManager -> StagedRelink -> IO StagedDatabase
 stagedWithin manager relink@StagedRelink{..} = do
     -- The mapping a relink applied stays in force when the dependencies change.
     let mapping = sdSupplierMapping srStaged
-    newStats <- stagedLinks manager mapping relink
-    pure (withRelinkedDeps srNewDeps mapping newStats srStaged)
+    context <- stagedContext manager mapping relink
+    pure (withRelinkedDeps srNewDeps mapping (stagedLinks context srStaged) srStaged)
 
--- | What links a staged database to the dependencies of a relink, under this mapping.
-stagedLinks :: DatabaseManager -> Maybe SupplierMapping -> StagedRelink -> IO CrossDBLinkingStats
-stagedLinks manager mapping StagedRelink{..} = do
+-- | What the links of a staged database to the dependencies of a relink are looked for with, under this mapping.
+stagedContext :: DatabaseManager -> Maybe SupplierMapping -> StagedRelink -> IO LinkingContext
+stagedContext manager mapping StagedRelink{..} = do
     synonymDB <- getMergedSynonymDB manager
     unitConfig <- getMergedUnitConfig manager
-    let context =
-            (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (sdConfig srStaged)))
-                { lcIndexedDatabases = [idx | (name, idx) <- M.toList srIndexedDbs, name `elem` srNewDeps]
-                , lcSupplierAliases = mappingAliases mapping
-                }
-    pure (Loader.findLinksOf (sdBlocks srStaged) context (sdSimpleDB srStaged))
+    pure
+        (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (sdConfig srStaged)))
+            { lcIndexedDatabases = [idx | (name, idx) <- M.toList srIndexedDbs, name `elem` srNewDeps]
+            , lcSupplierAliases = mappingAliases mapping
+            }
+
+stagedLinks :: LinkingContext -> StagedDatabase -> CrossDBLinkingStats
+stagedLinks context staged = Loader.findLinksOf (sdBlocks staged) context (sdSimpleDB staged)
 
 {- | A database ready to be made live, and whether this finalize introduced
 something the matrix cache on disk does not hold yet.

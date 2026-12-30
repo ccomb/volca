@@ -1987,7 +1987,15 @@ otherwise. It changes nothing on a SimaPro, ILCD or EcoSpold 1
 database, whose lines already take their supplier's sign.
 Returns the
 ``RelinkResponse`` dict (``{"dbName", "unresolvedBefore",
-"unresolvedAfter", "crossDBLinks", "dependsOn"}``).
+"unresolvedAfter", "crossDBLinks", "dependsOn"}``). Since wire revision
+168 it also says what became of the suppliers a process model recorded,
+by the key of their row: ``kept``, those the mapping names and does not
+move, being found by their identifier alone; ``elsewhere``, those found
+in another database than the one recorded
+(``{"supplier", "database"}``), whose amounts may differ; ``several``,
+those that several databases hold and the one recorded does not
+(``{"supplier", "databases"}``); and ``lost``, those no database holds
+any more.
 
 ##### `Client.relink_from_file(dep_db: str, mapping_path: str, db_name: str | None = None) -> dict`
 
