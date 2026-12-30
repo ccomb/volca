@@ -48,6 +48,7 @@ library
                      , Usage
                      , App.Env
                      , App.Idle
+                     , Data.CsvText
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
@@ -469,6 +470,7 @@ test-suite lca-tests
                      , SensitivitySpec
                      , CrossDBSubstitutionSpec
                      , GapReportSpec
+                     , CsvTextSpec
                      , CutoffsSpec
                      , ComputeWithCutoffsSpec
                      , LinkingReportSpec
