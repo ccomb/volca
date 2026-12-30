@@ -183,7 +183,7 @@ import Database.Rebuild (
     replaceActivities,
     resolveProcess,
  )
-import Database.RecipeFile (FlowRow (..), refiledBook)
+import Database.RecipeFile (FlowRow (..), RecipeName, RowKey, Variant (..), byRecipe, refiledBook)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, statedCas, validCas)
@@ -928,7 +928,7 @@ databaseOpFields = \case
         ["op" .= ("setProducts" :: Text), "target" .= pcProcess change, "written" .= pcWritten change, "before" .= object (productsJSON (pcBefore change))]
             <> productsJSON (pcProducts change)
     RecipesChanged written ->
-        ["op" .= ("recipes" :: Text), "files" .= rwFiles written, "made" .= M.map (M.map processRefText) (rwMade written)]
+        ["op" .= ("recipes" :: Text), "files" .= rwFiles written, "made" .= byRecipe (M.map (fmap processRefText) (rwMade written))]
             <> adoptedPairs (rwFlows written)
 
 {- | The verb of a write, another one when a process states something about
@@ -959,9 +959,11 @@ databaseParseOp o =
         "setProducts" ->
             ProductsSet <$> (ProductsChange <$> o .: "target" <*> parseProducts o <*> o .: "written" <*> (o .: "before" >>= withObject "the products before" parseProducts))
         "recipes" ->
-            RecipesChanged <$> (RecipesWritten <$> o .: "files" <*> parseAdopted o <*> (o .: "made" >>= traverse (traverse processIn)))
+            RecipesChanged <$> (RecipesWritten <$> o .: "files" <*> parseAdopted o <*> (o .: "made" >>= fmap byVariant . traverse (traverse (traverse processIn))))
         other -> fail ("unknown journal operation: " <> T.unpack other)
   where
+    byVariant :: M.Map RecipeName (M.Map RowKey a) -> M.Map Variant a
+    byVariant made = M.fromList [(Variant recipe key, one) | (recipe, rows) <- M.toList made, (key, one) <- M.toList rows]
     processIn :: Text -> Parser ProcessRef
     processIn raw = maybe (fail ("not a process id: " <> T.unpack raw)) pure (parseProcessRef raw)
 

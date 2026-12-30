@@ -71,7 +71,7 @@ spec = describe "RecipeWrite" $ do
             together `shouldHoldAs` after
 
         it "refuses an identifier that the texts of its variant do not give, naming both" $
-            applying firstWrite{rwMade = M.adjust (M.insert "IN organic" farmRef) "farm" (rwMade firstWrite)}
+            applying firstWrite{rwMade = M.insert (Variant "farm" "IN organic") (Just farmRef) (rwMade firstWrite)}
                 `shouldBe` Left ("the recipe farm for IN organic does not make " <> processRefText farmRef <> ": its name, its place, its product and its unit give another identifier")
 
         it "refuses a variant that no longer computes, naming the cell" $
@@ -360,6 +360,15 @@ planRecipesSpec = do
             rtFiles told `shouldBe` chainFiles
             keysOf db `shouldBe` S.fromList (map snd mintedMade)
             linesOf (minted "ginning" "IN organic") db `shouldBeNear` [(prActivity (minted "farm" "IN organic"), seedCotton), (prActivity gridInRef, 180 * share / 340 / 3.6), (prActivity lorryRef, 30 * share / 340)]
+
+        it "records the processes it makes or removes, and none that stays as it was" $ do
+            new <- planning (beside emptyDb) sentFiles
+            rwMade <$> plWritten new `shouldBe` Just (rwMade firstWrite)
+            db <- fst <$> writing (beside emptyDb) sentFiles
+            same <- planning (beside db) (changed "chain.csv" "1.60" "1.70" chainFiles)
+            rwMade <$> plWritten same `shouldBe` Just M.empty
+            renamed <- shouldPlan (planRecipes (beside db) (rwFiles renamedWrite))
+            rwMade <$> plWritten renamed `shouldBe` Just (rwMade renamedWrite)
 
         it "brings the flows and the units of what is made, and none of what the database holds" $ do
             brought <- maybe mempty rwFlows . plWritten <$> planning (beside emptyDb) sentFiles

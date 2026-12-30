@@ -23,7 +23,7 @@ import Database.Author
 import Database.Journal
 import Database.Loader (lostDemands)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..))
-import Database.RecipeFile (FileName, judge)
+import Database.RecipeFile (FileName, Variant (..), judge)
 import RecipeFixture
 import SubstanceRegistry (Cas (..), readCas)
 import TestHelpers (createdAs)
@@ -93,7 +93,7 @@ spec = describe "RecipeJournal" $ do
                 -- The row the write took from the database it bought from, then the same unit under its other name.
                 rows = [afUnits adopted, map (\unit -> if unitName unit == "kg" then unit{unitName = "kilogram"} else unit) (afUnits adopted)]
             forM_ rows $ \units -> do
-                let written = firstWrite{rwFlows = adopted{afUnits = units}, rwMade = M.singleton "farm" (M.singleton "IN organic" farm)}
+                let written = firstWrite{rwFlows = adopted{afUnits = units}, rwMade = M.singleton (Variant "farm" "IN organic") (Just farm)}
                 db <- built (replayJournal (judgedIn emptyDb){acUnitConfig = spellings} [event (RecipesChanged written)])
                 keysOf db `shouldBe` S.singleton farm
   where
@@ -142,7 +142,7 @@ everyFlow =
                     ]
                 , afUnits = [Unit{unitId = mkUUID 9, unitName = "kilogram", unitSymbol = "kg", unitComment = "of mass"}]
                 }
-        , rwMade = M.singleton "farm" (M.singleton "IN organic" compostRef)
+        , rwMade = M.fromList [(Variant "farm" "IN organic", Just compostRef), (Variant "farm" "TR old", Nothing)]
         }
 
 everyFlowJSON :: BS.ByteString
@@ -155,7 +155,7 @@ everyFlowJSON =
         , "\"biosphere\":[{\"id\":\"" <> uuid 3 <> "\",\"name\":\"Methane\",\"unit\":\"" <> uuid 9 <> "\",\"cas\":\"74-82-8\",\"compartment\":\"air\",\"sub_compartment\":\"high. pop.\"},"
         , "{\"id\":\"" <> uuid 4 <> "\",\"name\":\"Unfiled\",\"unit\":\"" <> uuid 9 <> "\",\"cas\":\"none\"}],"
         , "\"units\":[{\"id\":\"" <> uuid 9 <> "\",\"name\":\"kilogram\",\"symbol\":\"kg\",\"comment\":\"of mass\"}],"
-        , "\"made\":{\"farm\":{\"IN organic\":\"" <> BS.pack (T.unpack (processRefText compostRef)) <> "\"}}}"
+        , "\"made\":{\"farm\":{\"IN organic\":\"" <> BS.pack (T.unpack (processRefText compostRef)) <> "\",\"TR old\":null}}}"
         ]
   where
     uuid = BS.pack . UUID.toString . mkUUID

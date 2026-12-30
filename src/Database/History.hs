@@ -70,8 +70,8 @@ import Database.Journal (
     Stated (..),
     noteText,
  )
-import Database.Rebuild (RecipesWritten (..))
-import Database.RecipeFile (FileName (..))
+import Database.Rebuild (RecipesWritten (..), withChanges)
+import Database.RecipeFile (FileName (..), Variant)
 import SubstanceRegistry (casText, statedCas)
 import Types (
     Activity (..),
@@ -158,28 +158,28 @@ namerFor = \case
     rowTitled row = titled (activityName (resolvedActivity row)) (activityLocation (resolvedActivity row))
 
 {- | Every line of a journal, said. All of it, before a reader keeps a part: what
-a write of the process model made is told from what the one before had made.
+a write of the process model made is told from what those before had made.
 -}
 describeJournal :: Namer -> [JournalEvent] -> [HistoryLine]
-describeJournal namer = snd . mapAccumL line S.empty
+describeJournal namer = snd . mapAccumL line M.empty
   where
-    line :: S.Set ProcessRef -> JournalEvent -> (S.Set ProcessRef, HistoryLine)
+    line :: M.Map Variant ProcessRef -> JournalEvent -> (M.Map Variant ProcessRef, HistoryLine)
     line madeBefore event =
         let Change (Stated note source) op = jeOp event
             (summary, details) = describeOp namer madeBefore op
-         in (fromMaybe madeBefore (madeByModel op), HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details)
+         in (madeSince op madeBefore, HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details)
 
--- | The processes the process model makes once this change is done, when the change is one of the model.
-madeByModel :: JournalOp -> Maybe (S.Set ProcessRef)
-madeByModel = \case
-    RecipesChanged written -> Just (madeOnce written)
-    Created _ -> Nothing
-    Replaced _ _ -> Nothing
-    Deleted _ -> Nothing
-    Edited _ _ -> Nothing
-    ParametersEdited _ -> Nothing
-    FlowsEdited _ -> Nothing
-    ProductsSet _ -> Nothing
+-- | What the process model makes once this change is done, given what it made before.
+madeSince :: JournalOp -> M.Map Variant ProcessRef -> M.Map Variant ProcessRef
+madeSince = \case
+    RecipesChanged written -> withChanges (rwMade written)
+    Created _ -> id
+    Replaced _ _ -> id
+    Deleted _ -> id
+    Edited _ _ -> id
+    ParametersEdited _ -> id
+    FlowsEdited _ -> id
+    ProductsSet _ -> id
 
 -- | A history without who signed its changes, for these public names and any other their accounts signed with.
 unsignedBy :: S.Set Text -> [HistoryLine] -> [HistoryLine]
@@ -188,13 +188,9 @@ unsignedBy names history = [line{hlBy = mfilter ((`S.notMember` accounts) . auth
     accounts :: S.Set Text
     accounts = accountsNamed names (mapMaybe hlBy history)
 
--- | Every process the model makes once a write is done.
-madeOnce :: RecipesWritten -> S.Set ProcessRef
-madeOnce = foldMap (S.fromList . M.elems) . rwMade
-
--- | A change in a sentence, and each line it touched, given the processes the process model made before it.
-describeOp :: Namer -> S.Set ProcessRef -> JournalOp -> (Text, [Text])
-describeOp namer madeBefore = \case
+-- | A change in a sentence, and each line it touched, given what the process model made before it.
+describeOp :: Namer -> M.Map Variant ProcessRef -> JournalOp -> (Text, [Text])
+describeOp namer madeBefore op = case op of
     Created processes ->
         ("Added " <> counted (length processes) "process" "processes", concatMap created processes)
     Replaced target act ->
@@ -212,10 +208,15 @@ describeOp namer madeBefore = \case
     RecipesChanged written ->
         ( "Wrote the process model" <> naming ": " (M.keys (M.filter isJust (rwFiles written)))
         , ["Removed the " <> (if M.size gone == 1 then "file" else "files") <> naming " " (M.keys gone) | let gone = M.filter isNothing (rwFiles written), not (M.null gone)]
-            <> tally "Made" (madeOnce written S.\\ madeBefore)
-            <> tally "Removed" (madeBefore S.\\ madeOnce written)
+            <> tally "Made" (now S.\\ earlier)
+            <> tally "Removed" (earlier S.\\ now)
         )
   where
+    -- By process: a recipe under another file name makes the same ones.
+    earlier, now :: S.Set ProcessRef
+    earlier = S.fromList (M.elems madeBefore)
+    now = S.fromList (M.elems (madeSince op madeBefore))
+
     naming :: Text -> [FileName] -> Text
     naming before = \case
         [] -> ""
