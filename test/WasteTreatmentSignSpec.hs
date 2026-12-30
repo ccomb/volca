@@ -39,7 +39,7 @@ import Database (buildDatabaseWithMatrices)
 import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
 import Database.Cutoffs (gapIndexOf)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
-import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultBuildInputs, findAllCrossDBLinks, gapReportForStaged, loadDatabase, loadSimaProCSV)
+import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultBuildInputs, findAllCrossDBLinks, gapReportInPreparation, loadDatabase, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import OlcaPackageFixture (throughPackage)
 import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, noExclusions, toExchangeWithUnit)
@@ -598,7 +598,7 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
             stats = findAllCrossDBLinks (ctxWithDep "es1-dep" depDB) root
         cdlLinks stats `shouldBe` []
         collectStagedDanglingProductNames root (cdlLinks stats) `shouldBe` M.singleton "waste W" 1
-        grUnresolvedEdges (gapReportForStaged "root" root stats) `shouldBe` 1
+        grUnresolvedEdges (gapReportInPreparation "root" M.empty root stats) `shouldBe` 1
 
     it "leaves a waste output naming no treatment, and matching none, out of the missing" $ do
         depDB <- productTreatments
@@ -606,7 +606,7 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
             stats = findAllCrossDBLinks (ctxWithDep "es1-dep" depDB) root
         cdlLinks stats `shouldBe` []
         collectStagedDanglingProductNames root (cdlLinks stats) `shouldBe` M.empty
-        grUnresolvedEdges (gapReportForStaged "root" root stats) `shouldBe` 0
+        grUnresolvedEdges (gapReportInPreparation "root" M.empty root stats) `shouldBe` 0
 
     it "cross-DB to an ecoinvent (negative ReferenceProduct) treatment scores +6" $ do
         (score, _) <- scoreCross Nothing "eco-dep" ReferenceProduct (-1.0)

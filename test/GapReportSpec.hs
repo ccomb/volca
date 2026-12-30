@@ -11,7 +11,7 @@ input ('GapWasteInput'). The report must count edges exactly, aggregate per
 -}
 module GapReportSpec (spec) where
 
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, void)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
@@ -36,6 +36,7 @@ import Database.CrossLinking (
     buildIndexedDatabase,
     emptyAliasMap,
  )
+import Database.Edit (MissingRequest (..), supplyEdits)
 import Database.Loader (
     CrossDBLinkingStats (..),
     GapConsumer (..),
@@ -49,7 +50,6 @@ import Database.Loader (
     findAllCrossDBLinks,
     findLinksOf,
     gapReportForLoaded,
-    gapReportForStaged,
     gapReportInPreparation,
     relinkSimpleDatabase,
  )
@@ -75,10 +75,12 @@ import Types (
     WasteFlow (..),
     findProcessId,
     noDocumentation,
+    processRefText,
     toSimpleDatabase,
+    upDemands,
  )
 import UnitConversion (defaultUnitConfig)
-import WholeProcessFixture (beetFarm, boiler, driedPulp, factoryId, kitchen, kitchenLacking, kitchenOf, molasses, neighbours, sharedAt, sugarFactory, suppliedBy, whiteSugar)
+import WholeProcessFixture (beetFarm, boiler, driedPulp, factoryId, kitchen, kitchenLacking, kitchenOf, megajoule, molasses, neighbours, sharedAt, sugarFactory, suppliedBy, treatment, whiteSugar, withProduct)
 
 -- ---------------------------------------------------------------------------
 -- UUID helpers: readable fixed identifiers.
@@ -176,7 +178,7 @@ stats =
     relinkSimpleDatabase [supplierIndexed] emptySynonymDB defaultUnitConfig M.empty GeoGlobal emptyAliasMap consumerDB
 
 report :: GapReport
-report = gapReportForStaged "consumer" consumerDB stats
+report = gapReportInPreparation "consumer" M.empty consumerDB stats
 
 entryFor :: Text -> Maybe GapEntry
 entryFor name = case filter ((== name) . geFlowName) (grGaps report) of
@@ -267,7 +269,7 @@ spec = do
                         M.insert (SupplierRequest "flour" Nothing "FR") (UnresolvedProduct blockers) (cdlUnresolvedRequests stats)
                     }
             entriesOf refused =
-                filter ((== "flour") . gaeName) (graGaps (gapReportToAPI Nothing (gapReportForStaged "consumer" consumerDB refused)))
+                filter ((== "flour") . gaeName) (graGaps (gapReportToAPI Nothing (gapReportInPreparation "consumer" M.empty consumerDB refused)))
             flourEntry = entriesOf (refusedBy (M.fromList [(NoNameMatch, 2), (UnitIncompatible "m3" "kg", 1)]))
 
         it "lists every reason on the entry" $
@@ -311,7 +313,7 @@ spec = do
                 relinkSimpleDatabase [supplierIndexed] emptySynonymDB defaultUnitConfig M.empty GeoGlobal emptyAliasMap namedDB
             flourEntries =
                 [ (gaeSupplierActivity e, gaeLocation e, gaeEdges e)
-                | e <- graGaps (gapReportToAPI Nothing (gapReportForStaged "consumer" namedDB namedStats))
+                | e <- graGaps (gapReportToAPI Nothing (gapReportInPreparation "consumer" M.empty namedDB namedStats))
                 , gaeName e == "flour"
                 ]
 
@@ -332,7 +334,7 @@ spec = do
             let aliases = AliasMap M.empty (M.singleton (AliasKey "flour" Nothing) (pure (AliasTarget (SupplierNamed "no such product" (Just "CH")) Nothing Same)))
                 aliasStats =
                     relinkSimpleDatabase [supplierIndexed] emptySynonymDB defaultUnitConfig M.empty GeoGlobal aliases consumerDB
-                r = gapReportForStaged "consumer" consumerDB aliasStats
+                r = gapReportInPreparation "consumer" M.empty consumerDB aliasStats
             case filter ((== "flour") . geFlowName) (grGaps r) of
                 [e] -> geReason e `shouldBe` GapBlocked (NE.singleton (BlockerReason "alias_target_missing" (Just "no such product")))
                 other -> expectationFailure ("expected one flour entry, got: " <> show other)
@@ -354,10 +356,10 @@ spec = do
                 onlyWater r = filter ((== "water") . geFlowName) (grGaps r)
             -- sanity: both demands link, so the full stats leave no water gap
             length (cdlLinks twoWaterStats) `shouldBe` 2
-            onlyWater (gapReportForStaged "consumer" twoWaterDB twoWaterStats) `shouldBe` []
+            onlyWater (gapReportInPreparation "consumer" M.empty twoWaterDB twoWaterStats) `shouldBe` []
             -- with one of the two links dropped, exactly one edge resurfaces
             let partialStats = twoWaterStats{cdlLinks = take 1 (cdlLinks twoWaterStats)}
-            case onlyWater (gapReportForStaged "consumer" twoWaterDB partialStats) of
+            case onlyWater (gapReportInPreparation "consumer" M.empty twoWaterDB partialStats) of
                 [e] -> geEdges e `shouldBe` 1
                 other -> expectationFailure ("expected one water entry, got: " <> show other)
 
@@ -393,6 +395,19 @@ spec = do
             [(geFlowName e, geEdges e) | e <- grGaps (gapReportForLoaded "kitchen" db)] `shouldBe` []
             countAnsweredDemands (demandsOnce (dbBlocks db) (toSimpleDatabase db)) (dbCrossDBLinks db) `shouldBe` 1
 
+        -- The lines of 0 of the white sugar still name the farm, whose beet is refused for its unit.
+        it "counts once a demand refused for its unit when the first product has a share of 0" $ do
+            (_, db) <- farmedElsewhere (withProduct beetFarm (\ex -> ex{techUnitId = megajoule}) (sharedAt [0, 70, 30]))
+            [(geFlowName e, geEdges e) | e <- grGaps (gapReportForLoaded "kitchen" db)] `shouldBe` [("sugar beet", 1)]
+            map upDemands (M.elems (cdlUnresolvedRequests (dbLinkingStats db))) `shouldBe` [1]
+
+        it "lists once, with the amount of the whole, a waste whose treatment is missing, which no supplier answers" $ do
+            db <- built (kitchenLacking treatment (sugarFactory (By Price)))
+            forM_ (bothReports db) $ \r ->
+                [(geFlowName e, geEdges e, geDemandSum e) | e <- grGaps r] `shouldBe` [("wastewater treatment", 1, 0.0030)]
+            void (supplyEdits db (MissingRequest "wastewater treatment" Nothing (processRefText treatment)))
+                `shouldBe` Left "wastewater treatment is a waste: a waste names the treatment that takes it, not a supplier."
+
         it "keeps a consumer of molasses supplied" $ do
             db <- built (kitchenLacking boiler (sugarFactory (By Price)))
             countUnlinkedExchanges (demandsOnce (dbBlocks db) (toSimpleDatabase db)) `shouldBe` 1
@@ -424,7 +439,9 @@ spec = do
     bothReports :: Database -> [GapReport]
     bothReports db = [gapReportForLoaded "kitchen" db, gapReportInPreparation "kitchen" (dbBlocks db) sdb (findLinksOf (dbBlocks db) nowhere sdb)]
       where
+        sdb :: SimpleDatabase
         sdb = toSimpleDatabase db
+        nowhere :: LinkingContext
         nowhere = (suppliedBy db){lcIndexedDatabases = []}
 
     -- The farms, and the factory whose beet they supply.

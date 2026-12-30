@@ -24,6 +24,7 @@ module WholeProcessFixture (
     lineAmount,
     sameProcesses,
     litre,
+    megajoule,
 
     -- * The same factory, as an author states it
     writtenFactory,

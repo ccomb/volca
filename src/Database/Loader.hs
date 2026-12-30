@@ -71,7 +71,6 @@ module Database.Loader (
     gapEdgesOfProcesses,
     gapReasons,
     gapReportForLoaded,
-    gapReportForStaged,
     gapReportInPreparation,
 
     -- * Internal Linking
@@ -168,7 +167,6 @@ import Database.CrossLinking (
     UnitBridge (..),
     WasteTreatmentMatch (..),
     aliasApplies,
-    defaultLinkingThreshold,
     designatesProcess,
     directionFactor,
     emptyAliasMap,
@@ -177,6 +175,7 @@ import Database.CrossLinking (
     findSupplierInIndexedDBs,
     findWasteTreatmentAcrossDatabases,
     findWasteTreatmentByActivity,
+    linkingContext,
     normalizeUnicode,
  )
 import Database.MatrixBuild (findProducer, wholeBlockSupplier)
@@ -2448,7 +2447,11 @@ answers it. A disabled input still points at a producer, and the author who
 re-enables it expects the link to be there.
 -}
 isSupplierDemand :: Exchange -> Bool
-isSupplierDemand ex = (namesASupplier ex || namesATreatment ex) && exchangeAmount ex /= 0
+isSupplierDemand ex = namesAnother ex && exchangeAmount ex /= 0
+
+-- | A line answered by another process, a supplier or a treatment, whatever its amount.
+namesAnother :: Exchange -> Bool
+namesAnother ex = namesASupplier ex || namesATreatment ex
 
 {- | The database as its demands are counted and listed, those of a whole
 process once ('askingOnce'). Without a whole process, the very database given.
@@ -2468,8 +2471,9 @@ processesAskingOnce db = [(key, M.findWithDefault act key once) | (key, act) <- 
 {- | The products of each whole process, the lines asking for a supplier held by
 one of them only, with the amounts of the whole: such a line is one demand,
 however many products share it. The first product that takes a share holds
-them, since the lines of the others may all be 0. A product keeps its other
-lines, so what consumes it stays supplied.
+them, since the lines of the others may all be 0; those go too, or a supplier
+refusing one would be counted again. A product keeps its other lines, so what
+consumes it stays supplied.
 
 To count and to list, never to score: the amounts of the whole stand there
 beside those of a product.
@@ -2480,7 +2484,7 @@ askingOnce processAt = M.foldMapWithKey ofWhole
     ofWhole :: UUID.UUID -> Block -> ActivityMap
     ofWhole activity Block{blWhole = whole} = case break (takesAShare . snd) products of
         (before, (key, holder) : after) ->
-            M.insert key (asking (demandsOf whole) holder) (foldMap (\(other, act) -> M.singleton other (asking [] act)) (before <> after))
+            M.insert key (holding (demandsOf whole) holder) (foldMap (\(other, act) -> M.singleton other (keeping (not . namesAnother) act)) (before <> after))
         (_, []) -> M.empty
       where
         products :: [((UUID.UUID, UUID.UUID), Activity)]
@@ -2493,8 +2497,11 @@ askingOnce processAt = M.foldMapWithKey ofWhole
     demandsOf :: Activity -> [Exchange]
     demandsOf = filter isSupplierDemand . nonPlainExchanges
 
-    asking :: [Exchange] -> Activity -> Activity
-    asking demands act = act{activityLines = packExchanges (filter (not . isSupplierDemand) (exchanges act) <> demands)}
+    holding :: [Exchange] -> Activity -> Activity
+    holding demands act = act{activityLines = packExchanges (filter (not . isSupplierDemand) (exchanges act) <> demands)}
+
+    keeping :: (Exchange -> Bool) -> Activity -> Activity
+    keeping kept act = act{activityLines = packExchanges (filter kept (exchanges act))}
 
 {- | A waste output naming the treatment meant to take it. That treatment
 answers it as a supplier answers an input, so one loaded nowhere is a gap like
@@ -2564,17 +2571,7 @@ relinkSimpleDatabase ::
     SimpleDatabase ->
     CrossDBLinkingStats
 relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases db =
-    let ctx =
-            LinkingContext
-                { lcIndexedDatabases = indexedDbs
-                , lcSynonymDB = synonymDB
-                , lcUnitConfig = unitConfig
-                , lcThreshold = defaultLinkingThreshold
-                , lcLocationHierarchy = locationHier
-                , lcGeographyPolicy = policy
-                , lcSupplierAliases = aliases
-                }
-     in findAllCrossDBLinks ctx db
+    findAllCrossDBLinks (linkingContext synonymDB unitConfig locationHier policy){lcIndexedDatabases = indexedDbs, lcSupplierAliases = aliases} db
 
 {- | Supplier demands a dependency answers, counted as demands rather than as
 links. A link stands for one demand at most, so several links made at one
@@ -3045,10 +3042,6 @@ gapReportInPreparation :: T.Text -> M.Map UUID.UUID Block -> SimpleDatabase -> C
 gapReportInPreparation dbName blocks staged stats =
     let sdb = demandsOnce blocks staged
      in buildGapReport dbName sdb (crossDBLinksCount stats) (gapEntries blocks sdb (gapEdgesWith (hasInternalProducer sdb) sdb (cdlLinks stats) stats))
-
--- | 'gapReportInPreparation' of a database holding no whole process.
-gapReportForStaged :: T.Text -> SimpleDatabase -> CrossDBLinkingStats -> GapReport
-gapReportForStaged dbName = gapReportInPreparation dbName M.empty
 
 {- | Per-run linking environment: the cross-DB context, the consumer database's
 own activity-key set (for the internal-resolution gate), and its flow tables.

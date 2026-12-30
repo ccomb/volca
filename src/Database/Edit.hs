@@ -1455,9 +1455,7 @@ supplyEdits db (MissingRequest wanted named provider) =
     byActivity :: M.Map ProcessRef (NonEmpty ExchangeSelector)
     byActivity = groupInOrder inputs
     edited :: ProcessRef -> Text
-    edited key
-        | M.member (prActivity key) (dbBlocks db) = UUID.toText (prActivity key)
-        | otherwise = processRefText key
+    edited key = maybe (processRefText key) (rowText . WholeRow (prActivity key)) (M.lookup (prActivity key) (dbBlocks db))
     asked :: Text
     asked = maybe "" (" from " <>) named
 

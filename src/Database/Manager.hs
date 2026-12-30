@@ -462,7 +462,7 @@ import Data.JournalFile (Entry (..), readEntries)
 import Data.VisibleFiles (visibleEntries)
 import Database.Arrival (Arrival, arrivalFile, readArrival)
 import Database.Author (AuthorContext (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), editingContext, flowNamed, isAuthoredBioFlow, withStatedUnits)
-import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
+import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, keyedAsOpenLca, linkingContext)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
@@ -4512,13 +4512,8 @@ relinkWithin manager dbName indexes persistedDeps reach = withLogScope dbName $ 
             { riDbName = dbName
             , riDatabase = ldDatabase loaded
             , riContext =
-                LinkingContext
+                (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (ldConfig loaded)))
                     { lcIndexedDatabases = otherIndexes
-                    , lcSynonymDB = synonymDB
-                    , lcUnitConfig = unitConfig
-                    , lcThreshold = defaultLinkingThreshold
-                    , lcLocationHierarchy = dmLocationHierarchy manager
-                    , lcGeographyPolicy = dcGeographyPolicy (ldConfig loaded)
                     , lcSupplierAliases = mappingAliases (ldSupplierMapping loaded)
                     }
             , riPersistedDeps = persistedDeps
@@ -5650,6 +5645,7 @@ loadedLinkCounts db =
         , lcCrossDBLinks = Loader.countAnsweredDemands sdb (dbCrossDBLinks db)
         }
   where
+    sdb :: SimpleDatabase
     sdb = Loader.demandsOnce (dbBlocks db) (toSimpleDatabase db)
 
 {- | Percentage of resolved inputs (0-100); an inputless database is complete.
@@ -6171,13 +6167,8 @@ stagedLinks manager mapping StagedRelink{..} = do
     synonymDB <- getMergedSynonymDB manager
     unitConfig <- getMergedUnitConfig manager
     let context =
-            LinkingContext
+            (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (sdConfig srStaged)))
                 { lcIndexedDatabases = [idx | (name, idx) <- M.toList srIndexedDbs, name `elem` srNewDeps]
-                , lcSynonymDB = synonymDB
-                , lcUnitConfig = unitConfig
-                , lcThreshold = defaultLinkingThreshold
-                , lcLocationHierarchy = dmLocationHierarchy manager
-                , lcGeographyPolicy = dcGeographyPolicy (sdConfig srStaged)
                 , lcSupplierAliases = mappingAliases mapping
                 }
     pure (Loader.findLinksOf (sdBlocks srStaged) context (sdSimpleDB srStaged))
