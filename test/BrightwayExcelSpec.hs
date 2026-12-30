@@ -342,6 +342,9 @@ spec = describe "BrightwayExcel.Parser" $ do
         it "buys a product from its maker where a line repeats it as a name no activity has" $
             withWorkbook (buildWorkbook [("sand", sandSheet "fg" "sand quarrying" True)]) (supplierOf "market for sand") >>= (`shouldBe` ["market for sand"])
 
+        it "buys a product where the line says, an activity of that name standing elsewhere" $
+            withWorkbook (buildWorkbook [("sand", sandInTwoPlacesSheet)]) (supplierOf "sieving") >>= (`shouldBe` ["sand quarrying"])
+
         it "leaves to a dependency a line naming its database, and as its supplier an activity the workbook has not" $
             withWorkbook (buildWorkbook [("sand", sandSheet "background" "sand quarrying" True)]) (supplierOf "market for sand") >>= (`shouldBe` [])
 
@@ -603,23 +606,40 @@ sandSheet boughtIn quarry productColumn =
     [ [CT "Database", CT "fg"]
     , []
     ]
-        ++ block "market for sand" [["sand", boughtIn, "technosphere"]]
+        ++ sandBlock "market for sand" "GLO" productColumn [["sand", boughtIn, "technosphere"]]
         ++ [[]]
-        ++ block quarry []
+        ++ sandBlock quarry "GLO" productColumn []
+
+{- | Sand made in two places, by an activity called so in France and by a quarry
+elsewhere, and a plant sieving the sand it buys where the quarry is.
+-}
+sandInTwoPlacesSheet :: [[Cell]]
+sandInTwoPlacesSheet =
+    [ [CT "Database", CT "fg"]
+    , []
+    ]
+        ++ sandBlock "sand" "FR" True []
+        ++ [[]]
+        ++ sandBlock "sand quarrying" "GLO" True []
+        ++ [[]]
+        ++ sandBlock "sieving" "CH" True [["sand", "fg", "technosphere"]]
+
+-- | An activity making sand in a place, and the lines it buys at GLO.
+sandBlock :: Text -> Text -> Bool -> [[Text]] -> [[Cell]]
+sandBlock activity place productColumn bought =
+    [ [CT "Activity", CT activity]
+    , [CT "location", CT place]
+    , [CT "reference product", CT "sand"]
+    , [CT "unit", CT "kilogram"]
+    , [CT "Exchanges"]
+    , [CT "name", CT "amount", CT "location", CT "unit", CT "database", CT "type"] ++ [CT "reference product" | productColumn]
+    ]
+        ++ line place [activity, "fg", "production"]
+        : map (line "GLO") bought
   where
-    block :: Text -> [[Text]] -> [[Cell]]
-    block name bought =
-        [ [CT "Activity", CT name]
-        , [CT "location", CT "GLO"]
-        , [CT "reference product", CT "sand"]
-        , [CT "unit", CT "kilogram"]
-        , [CT "Exchanges"]
-        , [CT "name", CT "amount", CT "location", CT "unit", CT "database", CT "type"] ++ [CT "reference product" | productColumn]
-        ]
-            ++ map line ([name, "fg", "production"] : bought)
-    line :: [Text] -> [Cell]
-    line cells = case map CT cells of
-        name : rest -> [name, CN 1, CT "GLO", CT "kilogram"] ++ rest ++ [CT "sand" | productColumn]
+    line :: Text -> [Text] -> [Cell]
+    line at cells = case map CT cells of
+        name : rest -> [name, CN 1, CT at, CT "kilogram"] ++ rest ++ [CT "sand" | productColumn]
         [] -> []
 
 -- | A block with these metadata rows beside the usual ones.
