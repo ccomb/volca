@@ -22,6 +22,7 @@ module API.DatabaseHandlers (
     gapReportToAPI,
     gapReportOn,
     editReportToAPI,
+    writeReportToAPI,
     qualityReportHandler,
     qualityReportToAPI,
     qualityReportOn,
@@ -209,6 +210,7 @@ import API.Types (
     ModelsRequest (..),
     ParametersEditRequest (..),
     ParametersEditResponse (..),
+    ProcessChange (..),
     QualityCheckAPI (..),
     QualityOffenderAPI (..),
     QualityReportAPI (..),
@@ -229,11 +231,12 @@ import API.Types (
     UploadChunk (..),
     UploadResponse (..),
     UploadedFamily (..),
+    WholeWritten (..),
     toActivityEdits,
     toAuthoredActivities,
-    toExchangeEdits,
     toFlowEdits,
     toParameterEdits,
+    toProcessChange,
  )
 import App.Env (AppEnv (..), AppM, httpOrigin, withScoringSlot)
 import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), SoftwareConfig (..), hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
@@ -279,6 +282,7 @@ import Database.Edit (
     Naming (..),
     NewDatabase (..),
     ParametersReport (..),
+    SeveralWritten (..),
     SpareChoice (..),
     WriteRefusal (..),
     WriteReport (..),
@@ -298,6 +302,7 @@ import Database.Edit (
     importRefusalText,
     importWork,
     refusalMessage,
+    setProducts,
     supplyMissing,
     writeActivities,
  )
@@ -1017,6 +1022,7 @@ writeReportToAPI :: WriteReport -> ActivityWriteResponse
 writeReportToAPI report =
     ActivityWriteResponse
         { awpWritten = wrWritten report
+        , awpWholeProcesses = [WholeWritten{wwrProcessId = swProcess whole, wwrProducts = swProducts whole} | whole <- wrWholes report]
         , awpTransient = not (wrPersisted report)
         , awpWarnings = wrWarnings report
         }
@@ -1034,7 +1040,8 @@ writeHandler parsed stated apply toAPI = do
     outcome <- liftIO (apply dbManager origin stated edits)
     either refuseWrite (pure . toAPI) outcome
 
-{- | Change the inventory of one activity the database already holds.
+{- | Change the inventory of one activity the database already holds, or give
+it other products.
 
 The operation a PUT cannot do: the activity keeps its identity and everything
 a description would not carry, and only the lines the edit names change. An
@@ -1043,7 +1050,12 @@ is a 400, listing every complaint at once.
 -}
 editExchangesHandler :: Text -> Text -> ExchangeEditRequest -> AppM ExchangeEditResponse
 editExchangesHandler dbName processId req =
-    writeHandler (toExchangeEdits req) (statedFrom (eerNote req) (eerSource req)) (\m o s -> editExchanges m dbName o s processId) editReportToAPI
+    writeHandler (toProcessChange req) (statedFrom (eerNote req) (eerSource req)) change editReportToAPI
+  where
+    change :: DatabaseManager -> Origin -> Stated -> ProcessChange -> IO (Either WriteRefusal EditReport)
+    change manager origin stated = \case
+        GivenProducts products -> setProducts manager dbName origin stated processId products
+        ChangedLines edits -> editExchanges manager dbName origin stated processId edits
 
 {- | Change the inventories of several activities as one change. Refused whole
 when one edit is, with the codes 'editExchangesHandler' answers.
@@ -1092,6 +1104,7 @@ editReportToAPI report =
         , eepParametersSet = erParametersSet report
         , eepParametersRemoved = erParametersRemoved report
         , eepRestated = [RestatedLineAPI{rsPosition = rlPosition line, rsFrom = rlFrom line, rsTo = rlTo line} | line <- erRestated report]
+        , eepProducts = erProducts report
         , eepTransient = not (erPersisted report)
         , eepWarnings = erWarnings report
         }

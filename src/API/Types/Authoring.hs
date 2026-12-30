@@ -7,8 +7,8 @@
 
 module API.Types.Authoring where
 
-import API.JsonOptions (Stripped (..))
-import Control.Lens ((%~), (&))
+import API.JsonOptions (Stripped (..), parseClosed)
+import Control.Lens ((%~), (&), (.~), (?~), (^.))
 import Control.Monad (when)
 import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
@@ -20,8 +20,8 @@ import Data.Indexing (repeated)
 import Data.JournalFile (Source)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, maybeToList)
-import Data.OpenApi (NamedSchema (..), ToSchema (..), declareSchema, declareSchemaRef, properties, required)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
+import Data.OpenApi (NamedSchema (..), Referenced (..), Schema, ToSchema (..), declareSchema, declareSchemaRef, description, properties, required, schema)
 import Data.Proxy (Proxy (..))
 import Data.Scientific (toBoundedInteger, toRealFloat)
 import Data.Text (Text)
@@ -34,18 +34,24 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredPrice (..),
+    AuthoredProduct (..),
+    AuthoredProducts,
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowEdit (..),
     FlowRef (..),
     SpreadEdit (..),
+    StatedProduct (..),
     oneProduct,
+    readProducts,
  )
 import GHC.Generics
 import SubstanceRegistry (CASNumber, Cas (..), casDefectText, readCas)
 import Types (
     AllocationProperty (..),
     BioDirection (..),
+    BlockKey,
     Compartment (..),
     NamedSubcompartment,
     Parameter (..),
@@ -129,16 +135,114 @@ data WasteOutputAPI = WasteOutputAPI
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped WasteOutputAPI)
 
+-- | A price in the currency @unit@, for one @per@ of the product, or for one of the unit it is counted in.
+data PriceInput = PriceInput
+    { puAmount :: Double
+    , puUnit :: Text
+    , puPer :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped PriceInput)
+
+-- | Closed, as every field of a product is: a mass under a misspelt name would be read as none stated.
+instance FromJSON PriceInput where
+    parseJSON = parseClosed
+
+{- | One product of a process, its masses per unit of the product. A @share@,
+in percent, counts only when the process is shared by shares.
+-}
+data ProductInput = ProductInput
+    { pdName :: Text
+    , pdAmount :: Double
+    , pdUnit :: Text
+    , pdPrice :: Maybe PriceInput
+    , pdWetMass :: Maybe StatedAmount
+    , pdDryMass :: Maybe StatedAmount
+    , pdShare :: Maybe Double
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped ProductInput)
+
+instance FromJSON ProductInput where
+    parseJSON = parseClosed
+
+-- | Every product a process makes, and what it is shared by between them.
+data ProductsInput = ProductsInput
+    { piProducts :: [ProductInput]
+    , piSharedBy :: Maybe BlockKey
+    }
+    deriving (Generic)
+    deriving (ToJSON) via (Stripped ProductsInput)
+
+instance FromJSON ProductsInput where
+    parseJSON = parseClosed
+
+instance ToSchema ProductsInput where
+    declareNamedSchema _ = do
+        named <- declareNamedSchema (Proxy :: Proxy (Stripped ProductsInput))
+        pure (named & schema . description ?~ "Every product the process makes from now on, in place of those it makes, and what it is shared by between them: sharedBy is for two products or more. In an edit, setProducts goes alone, with no other change beside it: only a note and a source.")
+
+{- | What a process makes, in one of the two forms a client may state it: its
+one product by its name, its amount and its unit, or its products as a list.
+The fields sit among those of the process.
+-}
+data MadeInput = MakesOne Text Double Text | Makes ProductsInput
+
+instance ToJSON MadeInput where
+    toJSON = \case
+        MakesOne name amount unit -> object ["productName" .= name, "productAmount" .= amount, "productUnit" .= unit]
+        Makes made -> object (("products" .= piProducts made) : ["sharedBy" .= key | Just key <- [piSharedBy made]])
+
+-- | A field left null is one left out, so that a client may send every field it knows.
+parseMade :: Object -> Parser MadeInput
+parseMade o
+    | stated "products" == alone = fail "state productName, productAmount and productUnit, or products"
+    | not alone = Makes <$> (ProductsInput <$> o .: "products" <*> o .:? "sharedBy")
+    | otherwise = made <$> o .: "productName" <*> o .: "productAmount" <*> o .: "productUnit" <*> o .:? "sharedBy"
+  where
+    stated :: Key -> Bool
+    stated field = maybe False (/= Null) (KM.lookup field o)
+
+    alone :: Bool
+    alone = any stated ["productName", "productAmount", "productUnit"]
+
+    -- One product and a key to share it by: kept together, for the refusal that says why they are not.
+    made :: Text -> Double -> Text -> Maybe BlockKey -> MadeInput
+    made name amount unit = maybe (MakesOne name amount unit) (Makes . ProductsInput [ProductInput name amount unit Nothing Nothing Nothing Nothing] . Just)
+
+-- | Nameless, so that its fields are read where they are written: in the process.
+instance ToSchema MadeInput where
+    declareNamedSchema _ = do
+        text <- declareSchema (Proxy :: Proxy Text)
+        number <- declareSchema (Proxy :: Proxy Double)
+        list <- declareSchema (Proxy :: Proxy [ProductInput])
+        key <- declareSchema (Proxy :: Proxy BlockKey)
+        pure . NamedSchema Nothing $
+            mempty
+                & properties
+                    .~ InsOrdHashMap.fromList
+                        [ ("productName", said text ("The name of its one product. " <> oneForm))
+                        , ("productAmount", said number ("The amount it makes of its one product. " <> oneForm))
+                        , ("productUnit", said text ("The unit of its one product. " <> oneForm))
+                        , ("products", said list ("Every product it makes, one or several. " <> oneForm))
+                        , ("sharedBy", said key "What the process is shared by between its products: beside products, when it holds two or more, and only then.")
+                        ]
+      where
+        said :: Schema -> Text -> Referenced Schema
+        said field text = Inline (field & description ?~ text)
+
+        oneForm :: Text
+        oneForm = "State productName, productAmount and productUnit, or products: one form or the other, never both."
+
 {- | An activity as a client writes it.
 
 The inventory arrives as three lists rather than one tagged list, so a field
 that makes sense for a supplier link cannot be sent on an emission and back
-again. One reference product per activity: coproducts and allocation are a
-later phase, and this shape does not pretend to accept them.
+again. What it makes is one product or several, and never stated both ways.
 
-Identity is not sent. It is minted from the name, location, product and unit
-below, so writing the same activity twice addresses the same row instead of
-creating a second one.
+Identity is not sent. It is minted from the name, the location, and the name
+and unit of each product, so writing the same activity twice addresses the
+same row instead of creating a second one.
 -}
 data ActivityInput = ActivityInput
     { aiName :: Text
@@ -149,15 +253,42 @@ data ActivityInput = ActivityInput
     , aiDates :: Maybe [EntryAPI]
     , aiEdition :: Maybe [EntryAPI]
     , aiQualityRating :: Maybe [EntryAPI]
-    , aiProductName :: Text
-    , aiProductAmount :: Double
-    , aiProductUnit :: Text
+    , aiMakes :: MadeInput
     , aiInputs :: [TechInputAPI]
     , aiBiosphere :: [BioExchangeAPI]
     , aiWasteOutputs :: [WasteOutputAPI]
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivityInput)
+
+instance FromJSON ActivityInput where
+    parseJSON = withObject "ActivityInput" $ \o ->
+        ActivityInput
+            <$> o .: "name"
+            <*> o .: "location"
+            <*> o .: "description"
+            <*> o .:? "documentation"
+            <*> o .:? "classifications"
+            <*> o .:? "dates"
+            <*> o .:? "edition"
+            <*> o .:? "qualityRating"
+            <*> parseMade o
+            <*> o .: "inputs"
+            <*> o .: "biosphere"
+            <*> o .: "wasteOutputs"
+
+instance ToJSON ActivityInput where
+    toJSON ai = case (toJSON (Stripped ai), toJSON (aiMakes ai)) of
+        (Object fields, Object made) -> Object (KM.delete "makes" fields <> made)
+        (other, _) -> other
+
+instance ToSchema ActivityInput where
+    declareNamedSchema _ = do
+        named <- declareNamedSchema (Proxy :: Proxy (Stripped ActivityInput))
+        made <- declareSchema (Proxy :: Proxy MadeInput)
+        pure $
+            named
+                & schema . properties %~ ((<> made ^. properties) . InsOrdHashMap.delete "makes")
+                & schema . required %~ filter (/= "makes")
 
 {- | One value a process states about itself, in a list of them: a section of
 its documentation by its label, a classification by its system, a date
@@ -200,6 +331,9 @@ not refuse over.
 -}
 data ActivityWriteResponse = ActivityWriteResponse
     { awpWritten :: [Text]
+    -- ^ Every product of a process of several among them, in the order of the request.
+    , awpWholeProcesses :: [WholeWritten]
+    -- ^ The processes of several products it wrote, in the order of the request.
     , awpTransient :: Bool
     {- ^ True when the write lives in memory only, because the database is one
     the engine reads from configuration rather than owns.
@@ -208,6 +342,14 @@ data ActivityWriteResponse = ActivityWriteResponse
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivityWriteResponse)
+
+-- | A process of several products just written: the identifier of the whole, and the process of each product.
+data WholeWritten = WholeWritten
+    { wwrProcessId :: Text
+    , wwrProducts :: [Text]
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped WholeWritten)
 
 {- | Which lines of an inventory an edit addresses.
 
@@ -369,6 +511,8 @@ data ExchangeEditRequest = ExchangeEditRequest
     , eerSetSuppliers :: [SetSupplierAPI]
     , eerSetComments :: [SetCommentAPI]
     , eerRemoveParameters :: [Text]
+    , eerSetProducts :: Maybe ProductsInput
+    -- ^ Other products, or another way to share the process between them: alone, or refused
     , eerNote :: Maybe Text
     -- ^ Why the change was made, kept in the database's history
     , eerSource :: Maybe Source
@@ -405,6 +549,7 @@ instance FromJSON ExchangeEditRequest where
             <*> o .:? "setSuppliers" .!= []
             <*> o .:? "setComments" .!= []
             <*> o .:? "removeParameters" .!= []
+            <*> o .:? "setProducts"
             <*> o .:? "note"
             <*> o .:? "source"
 
@@ -428,6 +573,8 @@ data ExchangeEditResponse = ExchangeEditResponse
     , eepParametersRemoved :: [Text]
     , eepRestated :: [RestatedLineAPI]
     -- ^ The lines whose amounts followed their formulas once the edits were in.
+    , eepProducts :: [Text]
+    -- ^ The process of each product the process now makes, in the order stated; none unless its products were given.
     , eepTransient :: Bool
     -- ^ True when the edit lives in memory only and an unload would undo it.
     , eepWarnings :: [Text]
@@ -446,7 +593,8 @@ data RestatedLineAPI = RestatedLineAPI
 
 {- | Changes to several activities, made as one change: each edit is the body
 'ExchangeEditRequest' reads, with the process it applies to beside its
-fields, and the reason is given once for all of them.
+fields, and the reason is given once for all of them. The products of a process
+are not given here: that goes alone.
 -}
 data ActivitiesEditRequest = ActivitiesEditRequest
     { aqEdits :: [ActivityEditAPI]
@@ -506,7 +654,7 @@ instance ToSchema ActivityEditAPI where
         pure $
             NamedSchema (Just "ActivityEditAPI") $
                 fields
-                    & properties %~ (InsOrdHashMap.insert "processId" processId . InsOrdHashMap.delete "source" . InsOrdHashMap.delete "note")
+                    & properties %~ (InsOrdHashMap.insert "processId" processId . InsOrdHashMap.delete "setProducts" . InsOrdHashMap.delete "source" . InsOrdHashMap.delete "note")
                     & required %~ ("processId" :)
 
 {- | What an edit of several activities produced: each activity's report, in
@@ -551,19 +699,23 @@ toAuthoredActivitiesTyped amountFrom inputs = case partitionEithers (zipWith (to
     (errs, _) -> Left (concat errs)
 
 toAuthoredActivity :: (AddedList -> Int -> AmountFrom) -> ActivityInput -> Either [Text] AuthoredActivity
-toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai], entries) of
-    (([], exchanges), Right stated) ->
+toAuthoredActivity amountFrom ai = case (makes, partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai], entries) of
+    (Right products, ([], exchanges), Right stated) ->
         Right
             AuthoredActivity
                 { aaName = aiName ai
                 , aaLocation = aiLocation ai
                 , aaDescription = aiDescription ai
-                , aaProducts = oneProduct (aiProductName ai) (aiProductAmount ai) (aiProductUnit ai)
+                , aaProducts = products
                 , aaExchanges = exchanges
                 , aaEntries = stated
                 }
-    ((errs, _), stated) -> Left (map here (concat errs <> fromLeft [] stated))
+    (products, (errs, _), stated) -> Left (map here (fromLeft [] products <> concat errs <> fromLeft [] stated))
   where
+    makes :: Either [Text] AuthoredProducts
+    makes = case aiMakes ai of
+        MakesOne name amount unit -> Right (oneProduct name amount unit)
+        Makes made -> toAuthoredProducts made
     entries :: Either [Text] [ActivityEntry]
     entries =
         toEntries
@@ -574,6 +726,24 @@ toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> Authore
             , (QualityRatings, fromMaybe [] (aiQualityRating ai))
             ]
     here msg = aiName ai <> " {" <> aiLocation ai <> "}: " <> msg
+
+toAuthoredProducts :: ProductsInput -> Either [Text] AuthoredProducts
+toAuthoredProducts made = readProducts (piSharedBy made) (map stated (piProducts made))
+  where
+    stated :: ProductInput -> StatedProduct
+    stated p =
+        StatedProduct
+            { spProduct =
+                AuthoredProduct
+                    { apName = pdName p
+                    , apAmount = pdAmount p
+                    , apUnit = pdUnit p
+                    , apPrice = (\price -> AuthoredPrice{aqAmount = puAmount price, aqCurrency = puUnit price, aqPer = puPer price}) <$> pdPrice p
+                    , apWetMass = pdWetMass p
+                    , apDryMass = pdDryMass p
+                    }
+            , spShare = pdShare p
+            }
 
 {- | The entries these lists state, or everything wrong with them. One stated
 twice is refused: the second would undo the first without a word.
@@ -635,6 +805,20 @@ so a request is fixed in one round trip whichever layer refused it.
 toExchangeEdits :: ExchangeEditRequest -> Either [Text] [ExchangeEdit]
 toExchangeEdits = toExchangeEditsTyped (\_ _ -> FromCall)
 
+-- | What an edit of one process asks: other products, or changes to what it holds.
+data ProcessChange = GivenProducts AuthoredProducts | ChangedLines [ExchangeEdit]
+
+toProcessChange :: ExchangeEditRequest -> Either [Text] ProcessChange
+toProcessChange req = case eerSetProducts req of
+    Nothing -> ChangedLines <$> toExchangeEdits req
+    Just made -> case toExchangeEdits req{eerSetProducts = Nothing} of
+        Right [] -> GivenProducts <$> toAuthoredProducts made
+        Right (_ : _) -> Left [productsAlone]
+        Left _ -> Left [productsAlone]
+
+productsAlone :: Text
+productsAlone = "setProducts goes alone"
+
 -- | The lines an edit adds, each by its list and its position there, in the order they apply.
 addedLines :: ExchangeEditRequest -> [((AddedList, Int), Either [Text] AuthoredExchange)]
 addedLines req = placedLines (eerAddInputs req) (eerAddBiosphere req) (eerAddWasteOutputs req)
@@ -673,6 +857,7 @@ alone can have asked the person.
 -}
 toExchangeEditsTyped :: (AmountList -> Int -> AmountFrom) -> ExchangeEditRequest -> Either [Text] [ExchangeEdit]
 toExchangeEditsTyped amountFrom req = case partitionEithers stated of
+    _ | isJust (eerSetProducts req) -> Left [productsAlone]
     ([], edits) -> Right edits
     (errs, _) -> Left (concat errs)
   where

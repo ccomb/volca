@@ -50,7 +50,7 @@ import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQ
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen)
 import Database.Block (resolveRow, rowActivity)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
-import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
+import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
 import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
@@ -62,7 +62,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses)
 import API.MCP.CategoryName (categoryNamed)
@@ -71,7 +71,7 @@ import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHint
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, databaseNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, namesScoringTotal, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
-import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
+import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), MadeInput (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
 import Control.Monad (forM, forM_, join, mfilter, void, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
@@ -3137,7 +3137,7 @@ callCreateActivities dbManager origin amountFrom rid args = runTool rid $ do
     request <- except (activityWriteRequestOf args)
     authored <- except (first (T.intercalate "\n") (toAuthoredActivitiesTyped (\n list i -> amountFrom (Place (Just n) (Added list) i)) (awrActivities request)))
     report <- ExceptT (first refusalMessage <$> writeActivities dbManager dbName origin (statedFrom (awrNote request) (awrSource request)) CreateActivities authored)
-    return $ toolSuccessJson rid (toJSON (ActivityWriteResponse (wrWritten report) (not (wrPersisted report)) (wrWarnings report)))
+    return $ toolSuccessJson rid (toJSON (writeReportToAPI report))
 
 -- | The call read into the request the HTTP endpoint reads: the activities, the note and the source.
 activityWriteRequestOf :: KeyMap Value -> Either Text ActivityWriteRequest
@@ -3165,9 +3165,7 @@ activityInputOf element
             <*> (Just <$> parseArrayArg "dates" Nothing element)
             <*> (Just <$> parseArrayArg "edition" Nothing element)
             <*> (Just <$> parseArrayArg "quality_rating" Nothing element)
-            <*> requireText "product_name" element
-            <*> requireNumber "product_amount" element
-            <*> requireText "product_unit" element
+            <*> (MakesOne <$> requireText "product_name" element <*> requireNumber "product_amount" element <*> requireText "product_unit" element)
             <*> parseArrayArg "inputs" Nothing element
             <*> parseArrayArg "biosphere" Nothing element
             <*> parseArrayArg "waste_outputs" Nothing element
@@ -3260,6 +3258,7 @@ exchangeEditRequestOf args =
         <*> parseArrayArg "set_suppliers" Nothing args
         <*> parseArrayArg "set_comments" Nothing args
         <*> parseArrayArg "remove_parameters" Nothing args
+        <*> pure Nothing
         <*> optionalText "note" args
         <*> optionalSource args
   where

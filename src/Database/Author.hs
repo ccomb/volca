@@ -57,6 +57,7 @@ module Database.Author (
     AtLeastTwo (..),
     oneProduct,
     authoredProducts,
+    readProducts,
     productsOf,
     statedProducts,
     mapProducts,
@@ -123,7 +124,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (guard, unless, when, (<=<))
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
-import Data.Either (fromLeft, fromRight, partitionEithers)
+import Data.Either (fromLeft, fromRight, lefts, partitionEithers)
 import Data.Foldable (toList)
 import Data.Indexing (collisions, repeated)
 import Data.List (find, nub)
@@ -392,23 +393,35 @@ for it, and what the process is shared by. Whatever would have to be left out or
 guessed is refused.
 -}
 authoredProducts :: Maybe BlockKey -> [StatedProduct] -> Either Text AuthoredProducts
-authoredProducts key stated = case (stated, key) of
-    ([], _) -> Left "a process makes at least one product"
-    ([StatedProduct only Nothing], Nothing) -> Right (OneProduct only)
-    ([StatedProduct only (Just _)], Nothing) -> Left (idleShare only)
-    ([_], Just _) -> Left "sharedBy is for two products or more"
-    (_ : _ : _, Nothing) -> Left ("say how the process is shared between its products: " <> listedWith "or" (map blockKeyText blockKeys))
-    (a : b : rest, Just ByShares) -> SharedByShares <$> traverse shared (AtLeastTwo a b rest)
-    (a : b : rest, Just (By prop)) -> SharedByProperty prop <$> traverse unshared (AtLeastTwo a b rest)
+authoredProducts key = first (T.intercalate "; ") . readProducts key
+
+-- | 'authoredProducts', each product that lacks something in its own sentence.
+readProducts :: Maybe BlockKey -> [StatedProduct] -> Either [Text] AuthoredProducts
+readProducts key stated = case (zip [1 ..] stated, key) of
+    ([], _) -> Left ["a process makes at least one product"]
+    ([only], Nothing) -> first pure (OneProduct <$> unshared only)
+    ([_], Just _) -> Left ["sharedBy is for two products or more"]
+    (_ : _ : _, Nothing) -> Left ["say how the process is shared between its products: " <> listedWith "or" (map blockKeyText blockKeys)]
+    (a : b : rest, Just ByShares) -> SharedByShares <$> every shared (AtLeastTwo a b rest)
+    (a : b : rest, Just (By prop)) -> SharedByProperty prop <$> every unshared (AtLeastTwo a b rest)
   where
-    shared :: StatedProduct -> Either Text SharedProduct
-    shared (StatedProduct product' share) = maybe (Left (apName product' <> " has no share")) (Right . SharedProduct product') share
+    shared :: (Int, StatedProduct) -> Either Text SharedProduct
+    shared (n, StatedProduct product' share) = maybe (Left (productCalled n product' <> " has no share")) (Right . SharedProduct product') share
 
-    unshared :: StatedProduct -> Either Text AuthoredProduct
-    unshared (StatedProduct product' share) = maybe (Right product') (const (Left (idleShare product'))) share
+    unshared :: (Int, StatedProduct) -> Either Text AuthoredProduct
+    unshared (n, StatedProduct product' share) = maybe (Right product') (const (Left (idleShare n product'))) share
 
-    idleShare :: AuthoredProduct -> Text
-    idleShare product' = apName product' <> " has a share, which counts only when the process is shared by shares"
+    idleShare :: Int -> AuthoredProduct -> Text
+    idleShare n product' = productCalled n product' <> " has a share, which counts only when the process is shared by shares"
+
+    every :: (Traversable t) => (a -> Either Text b) -> t a -> Either [Text] (t b)
+    every judge products = first (const (lefts (map judge (toList products)))) (traverse judge products)
+
+-- | A product by its name, or by its place in the list when it has none.
+productCalled :: Int -> AuthoredProduct -> Text
+productCalled n product'
+    | T.null (T.strip (apName product')) = "product " <> T.pack (show n)
+    | otherwise = apName product'
 
 productsOf :: AuthoredProducts -> NonEmpty AuthoredProduct
 productsOf = fmap spProduct . statedProducts
@@ -629,27 +642,34 @@ validateOne ctx (WithIdentity a recorded) =
     processChecks :: [Text]
     processChecks =
         ["the activity name is empty" | T.null (T.strip (aaName a))]
-            <> concatMap productChecks (productsOf (aaProducts a))
+            <> concat (zipWith productChecks [1 ..] (toList (productsOf (aaProducts a))))
             <> [ "two products are named " <> apName p <> " (" <> apUnit p <> ")"
                | (_, Produced{pdStated = p} :| _) <- collisions [(prProduct (pdRef made), made) | made <- own]
                , not (T.null (T.strip (apName p)))
                ]
 
-    productChecks :: AuthoredProduct -> [Text]
-    productChecks p =
-        ["the product name is empty" | T.null (T.strip (apName p))]
-            <> case sharedBy (aaProducts a) of
-                Nothing ->
-                    ["the product amount is " <> T.pack (show (apAmount p)) <> "; it must be a finite non-zero number" | not (isUsableAmount (apAmount p))]
-                        <> [unitRefusal ctx (apUnit p) <> " for the product" | unknownUnit]
-                        <> unpriced
-                        <> propertyChecks
-                Just _ ->
-                    ["the amount of " <> apName p <> " is " <> T.pack (show (apAmount p)) <> "; it must be above 0" | not (isUsableAmount (apAmount p) && apAmount p > 0)]
-                        <> [unitRefusal ctx (apUnit p) <> " for " <> apName p | unknownUnit]
-                        <> unpriced
-                        <> map ((apName p <> ": ") <>) propertyChecks
+    productChecks :: Int -> AuthoredProduct -> [Text]
+    productChecks n p =
+        case sharedBy (aaProducts a) of
+            Nothing ->
+                ["the product name is empty" | unnamed]
+                    <> ["the product amount is " <> T.pack (show (apAmount p)) <> "; it must be a finite non-zero number" | not (isUsableAmount (apAmount p))]
+                    <> [unitRefusal ctx (apUnit p) <> " for the product" | unknownUnit]
+                    <> unpriced
+                    <> propertyChecks
+            Just _ ->
+                ["the name of " <> called <> " is empty" | unnamed]
+                    <> ["the amount of " <> called <> " is " <> T.pack (show (apAmount p)) <> "; it must be above 0" | not (isUsableAmount (apAmount p) && apAmount p > 0)]
+                    <> [unitRefusal ctx (apUnit p) <> " for " <> called | unknownUnit]
+                    <> unpriced
+                    <> map ((called <> ": ") <>) propertyChecks
       where
+        unnamed :: Bool
+        unnamed = T.null (T.strip (apName p))
+
+        called :: Text
+        called = productCalled n p
+
         unknownUnit :: Bool
         unknownUnit = isNothing (lookupUnit ctx (apUnit p))
 

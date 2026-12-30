@@ -55,6 +55,7 @@ module Database.Edit (
     WriteVerb (..),
     WriteRefusal (..),
     WriteReport (..),
+    SeveralWritten (..),
     writeActivities,
     judgeWrite,
     JudgedWrite (..),
@@ -1096,8 +1097,16 @@ data WriteRefusal
 -- | What a write produced.
 data WriteReport = WriteReport
     { wrWritten :: [Text]
+    , wrWholes :: [SeveralWritten]
+    -- ^ The processes of several products among them, in the order of the request.
     , wrPersisted :: Bool
     , wrWarnings :: [Text]
+    }
+
+-- | A process of several products just written: its bare identifier, and those of its products as stated.
+data SeveralWritten = SeveralWritten
+    { swProcess :: Text
+    , swProducts :: [Text]
     }
 
 {- | Validate a batch of authored activities against a loaded database and, if
@@ -1149,10 +1158,17 @@ writeThrough mutate manager dbName stated verb authored =
             Right done ->
                 Right
                     WriteReport
-                        { wrWritten = map processRefText (concatMap (rowProducts . riRow) (jwResolved judged))
+                        { wrWritten = concatMap productsIn rows
+                        , wrWholes = [SeveralWritten (rowText row) (productsIn row) | row@(WholeRow _ _) <- rows]
                         , wrPersisted = moPersisted done
                         , wrWarnings = jwWarnings judged <> moWarnings done
                         }
+      where
+        rows :: [Row]
+        rows = map riRow (jwResolved judged)
+
+        productsIn :: Row -> [Text]
+        productsIn = map processRefText . rowProducts
 
 -- | A batch judged and not yet written: what it was judged in, the rows it writes, their warnings, and the operation the journal records.
 data JudgedWrite = JudgedWrite
