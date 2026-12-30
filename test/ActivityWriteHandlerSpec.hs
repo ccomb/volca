@@ -1048,14 +1048,15 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
                 second bodyText several `shouldBe` (400, "Error in $.edits[0]." <> told)
             recorded env `shouldReturn` before
 
-    let oneForm = "state productName, productAmount and productUnit, or products"
+    let noProduct = "no product is given: state productName, productAmount and productUnit, or products"
+        bothForms = "products is given beside productName, productAmount or productUnit: state one form or the other"
         bare name = made name 1 []
         perTonne = object ["amount" .= (750 :: Double), "unit" .= ("kg" :: Text), "per" .= ("t" :: Text)]
         refusals =
-            [ ("neither one product nor several", [], "Error in $.activities[0]: " <> oneForm)
-            , ("what it is shared by, and no product", ["sharedBy" .= ("price" :: Text)], "Error in $.activities[0]: " <> oneForm)
-            , ("one product and several", alone <> sharing [sugar, molasses] "price", "Error in $.activities[0]: " <> oneForm)
-            , ("one field of the product alone and several", ["productUnit" .= ("kg" :: Text)] <> sharing [sugar, molasses] "price", "Error in $.activities[0]: " <> oneForm)
+            [ ("neither one product nor several", [], "Error in $.activities[0]: " <> noProduct)
+            , ("what it is shared by, and no product", ["sharedBy" .= ("price" :: Text)], "Error in $.activities[0]: " <> noProduct)
+            , ("one product and several", alone <> sharing [sugar, molasses] "price", "Error in $.activities[0]: " <> bothForms)
+            , ("one field of the product alone and several", ["productUnit" .= ("kg" :: Text)] <> sharing [sugar, molasses] "price", "Error in $.activities[0]: " <> bothForms)
             , ("a product alone without its amount", ["productName" .= ("white sugar" :: Text), "productUnit" .= ("kg" :: Text)], "Error in $.activities[0]: key \"productAmount\" not found")
             , ("no product at all", ["products" .= ([] :: [Value])], "Sugar factory {FR}: a process makes at least one product")
             , ("two products with nothing to share it by", ["products" .= [sugar, molasses]], "Sugar factory {FR}: say how the process is shared between its products: price, wet mass, dry mass or shares")

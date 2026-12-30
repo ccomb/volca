@@ -207,7 +207,8 @@ instance ToJSON MadeInput where
 -- | A field left null is one left out, so that a client may send every field it knows.
 parseMade :: Object -> Parser MadeInput
 parseMade o
-    | stated "products" == alone = fail "state productName, productAmount and productUnit, or products"
+    | alone && stated "products" = fail "products is given beside productName, productAmount or productUnit: state one form or the other"
+    | not (alone || stated "products") = fail "no product is given: state productName, productAmount and productUnit, or products"
     | not alone = Makes <$> (ProductsInput <$> o .: "products" <*> o .:? "sharedBy")
     | otherwise = madeOne <$> o .: "productName" <*> o .: "productAmount" <*> o .: "productUnit" <*> o .:? "sharedBy"
   where

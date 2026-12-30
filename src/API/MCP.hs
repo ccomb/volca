@@ -3226,7 +3226,8 @@ activityInputOf element
 -- | What a process to create makes, in one of the two forms the HTTP endpoint reads.
 madeOf :: KeyMap Value -> Either Text MadeInput
 madeOf element
-    | stated "products" == alone = Left "state product_name, product_amount and product_unit, or products"
+    | alone && stated "products" = Left "products is given beside product_name, product_amount or product_unit: state one form or the other"
+    | not (alone || stated "products") = Left "no product is given: state product_name, product_amount and product_unit, or products"
     | alone = madeOne <$> requireText "product_name" element <*> requireNumber "product_amount" element <*> requireText "product_unit" element <*> sharedByOf element
     | otherwise = Makes <$> productsOf element
   where

@@ -837,8 +837,8 @@ severalProductsTools = describe "a process of several products" $ do
     it "refuses both forms of what a process makes, and neither" $
         withWritableDb $ \env -> do
             let one = ["product_name" .= ("white sugar" :: Text), "product_amount" .= (1 :: Double), "product_unit" .= ("kg" :: Text)]
-            forM_ [[], one <> ["products" .= three]] $ \makes ->
-                refusedAs (`creating` factory makes) env "state product_name, product_amount and product_unit, or products"
+            forM_ [([], "no product is given: state product_name, product_amount and product_unit, or products"), (one <> ["products" .= three], "products is given beside product_name, product_amount or product_unit: state one form or the other")] $ \(makes, said) ->
+                refusedAs (`creating` factory makes) env said
 
     it "refuses a field misspelt, naming it, rather than leave out what it asks for" $
         withFactory $ \env -> do
