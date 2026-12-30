@@ -53,13 +53,14 @@ import Data.UUID (UUID)
 import Amount (readAmount)
 import Data.Indexing (groupInOrder)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
-import Database.ActivityEntry (ActivityEntry, EntryText (..), parseKind, readEntry)
+import Database.ActivityEntry (ActivityEntry, EntryText (..), readEntry)
+import Database.EntryKind (kindName)
 import Database.Line (Bought, ProcessTexts (..), Quantity (..), UnitTable, buildActivity, flowLine, lookupUnit, productLine, recorded, supplierLine, treatmentLine, unitConfigOf, unitRefusal, unitRowsOf)
 import Database.RecipeFile
 import EcoSpold.Common (formatPlain)
 import Expr (CellRef (OwnColumn), Dialect (Volca), FormulaOf (..), RecipeLeaf (..), describeRefusal, evaluateFormula, fillFormula)
 import Types (Activity, BioDirection (..), BioFlowDB, BiosphereFlow (..), Exchange, ProcessRef (..), TechFlowDB, TechRole (ReferenceProduct), TechnosphereFlow (..), Unit (..), WasteFlow (..), WasteFlowDB)
-import UnitConversion (convertUnit, unitKey)
+import UnitConversion (convertUnit, isKnownUnit, unitKey)
 
 -- | The units and the flows of the database that holds the model.
 data Vocabulary = Vocabulary
@@ -184,11 +185,11 @@ data Scope = Scope
     -- ^ Left lazy: these values read each other, and only those a line reads are computed.
     }
 
-scopeOf :: Indexed -> Recipe -> At -> Scope
-scopeOf model recipe variant = scope
+scopeOf :: Indexed -> RecipeName -> Recipe -> At -> Scope
+scopeOf model name recipe variant = scope
   where
     scope :: Scope
-    scope = Scope{scNearest = [], scVariant = variant, scComputed = ML.map (once . valueOf model scope) (rcComputed recipe)}
+    scope = Scope{scNearest = [], scVariant = variant, scComputed = ML.mapWithKey (\value -> once . finite (saidAt name value "the value is not a finite number") . valueOf model scope) (rcComputed recipe)}
 
 atHand :: Scope -> [At]
 atHand scope = scNearest scope <> [scVariant scope]
@@ -219,6 +220,10 @@ textAt model scope = \case
 
     present :: TableName -> Maybe TableRow -> Sourced At
     present table@(TableName name) = unsourced . maybe (blocked (name <> ".csv does not hold the row that is read")) (pure . At table)
+
+-- | A value that is a number, or this refusal: a formula that reads it could make it one again, as @min@ does of an infinite one.
+finite :: Text -> Sourced Double -> Sourced Double
+finite refusal value = value `thenRead` \x -> unsourced (if isNaN x || isInfinite x then blocked refusal else pure x)
 
 -- | The value of a formula, or every empty cell it names, in the branch it does not take too.
 valueOf :: Indexed -> Scope -> FormulaOf RecipeLeaf -> Sourced Double
@@ -267,9 +272,7 @@ describedAs model name recipe variant =
     entry :: EntryTemplate -> Known ActivityEntry
     entry stated =
         text (enValue stated) `andThen` \value ->
-            case parseKind (enKind stated) of
-                Nothing -> blocked (saidAt name (enKind stated) "a process states no such list")
-                Just kind -> either (blocked . saidAt name (enKind stated)) pure (readEntry (EntryText kind (enName stated) (Just value)))
+            either (blocked . saidAt name (kindName (enKind stated))) pure (readEntry (EntryText (enKind stated) (enName stated) (Just value)))
 
 -- | What is said at one place of a recipe.
 saidAt :: RecipeName -> Text -> Text -> Text
@@ -280,7 +283,7 @@ values cannot be computed included. It protects the person, so only a write asks
 for it, never a rebuild nor a replay: a check cannot stop a database that exists.
 -}
 failedChecks :: RecipeBook -> Map Variant (NonEmpty Blocking)
-failedChecks book = M.mapMaybeWithKey (\variant (recipe, row) -> refused (traverse (passes (vrRecipe variant) (scopeOf model recipe row)) (rcChecks recipe))) (ixVariants model)
+failedChecks book = M.mapMaybeWithKey (\variant (recipe, row) -> refused (traverse (passes (vrRecipe variant) (scopeOf model (vrRecipe variant) recipe row)) (rcChecks recipe))) (ixVariants model)
   where
     model :: Indexed
     model = indexed book
@@ -421,7 +424,7 @@ data Counted = Counted
 
 given :: Context -> RecipeName -> RecipeLine -> Scope -> Known Given
 given context recipe line scope =
-    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> unitNamed units said (rlUnit line)) `andThen` \((sources, (reached, stated)), (_, unit)) ->
+    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((sources, (reached, stated)), unit) ->
         Given line stated <$> traverse (counted sources stated unit) reached
   where
     units :: UnitTable
@@ -431,7 +434,13 @@ given context recipe line scope =
     said = let LineName name = rlName line in saidAt recipe ("line " <> name)
 
     amount :: Sourced Double
-    amount = valueOf (cxModel context) scope (rlAmount line) `thenRead` \x -> unsourced (if isNaN x || isInfinite x then blocked (said "the amount is not a finite number") else pure x)
+    amount = finite (said "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
+
+    -- The line is written in the unit of what it reaches, so the database need not record its own.
+    convertible :: Known Text
+    convertible
+        | isKnownUnit (unitConfigOf units) (rlUnit line) = pure (rlUnit line)
+        | otherwise = snd <$> unitNamed units said (rlUnit line)
 
     counted :: [Text] -> Double -> Text -> Reached -> Known Counted
     counted sources stated unit reached = case inUnit unit (snd (reUnit reached)) stated of
@@ -492,45 +501,67 @@ generate vocabulary book asked =
     worked = M.mapWithKey (work Context{cxVocabulary = vocabulary, cxModel = indexed book, cxAsked = asked}) asked
 
     reasons :: Map Variant [Blocking]
-    reasons = spread (M.map (\one -> (either NE.toList (const []) (settled (wkProcess one)), wkBuysFrom one)) worked)
+    reasons = spread worked
 
     (stopped, ready) = M.mapEitherWithKey (\variant one -> maybe (settled (wkProcess one)) Left (NE.nonEmpty (M.findWithDefault [] variant reasons))) worked
 
 -- | The reasons of each, with those of all it buys from, however far.
-spread :: Map Variant ([Blocking], [Variant]) -> Map Variant [Blocking]
-spread own = foldl' settle M.empty (map flattenSCC (stronglyConnComp [((variant, reasons), variant, bought) | (variant, (reasons, bought)) <- M.toList own]))
+spread :: Map Variant Worked -> Map Variant [Blocking]
+spread worked = foldl' settle M.empty (map flattenSCC (stronglyConnComp [(variant, variant, wkBuysFrom one) | (variant, one) <- M.toList worked]))
   where
     -- Those that buy from each other, once all the others they buy from are known.
-    settle :: Map Variant [Blocking] -> [(Variant, [Blocking])] -> Map Variant [Blocking]
-    settle known members = M.union known (M.fromList [(variant, shared) | (variant, _) <- members])
+    settle :: Map Variant [Blocking] -> [Variant] -> Map Variant [Blocking]
+    settle known members = M.union known (M.fromList [(variant, shared) | variant <- members])
       where
         shared :: [Blocking]
-        shared = nubOrd (concatMap snd members <> [why | (variant, _) <- members, bought <- foldMap snd (M.lookup variant own), why <- M.findWithDefault [] bought known])
+        shared = nubOrd (concatMap ownReasons stuck <> [why | one <- stuck, bought <- wkBuysFrom one, why <- M.findWithDefault [] bought known])
+
+        stuck :: [Worked]
+        stuck = [one | variant <- members, Just one <- [M.lookup variant worked]]
+
+    ownReasons :: Worked -> [Blocking]
+    ownReasons = either NE.toList (const []) . settled . wkProcess
 
 work :: Context -> Variant -> VariantAsked -> Worked
 work context variant asked = case M.lookup variant (ixVariants model) of
     Nothing -> Worked{wkProcess = failure (noVariant variant), wkBuysFrom = [], wkUncounted = []}
-    Just (recipe, row) ->
-        let name = vrRecipe variant
-            scope = scopeOf model recipe row
-            (problems, gives) = partitionEithers [toEither (given context name line at) | line <- rcLines recipe, at <- maybe [scope] (within model scope) (rlForEach line)]
-            (cancelled, kept) = M.partition cancels (groupInOrder [(meeting (coReached one), one) | Given{gvCounts = Right one} <- gives, coAmount one /= 0])
-            lines' = [joined | one <- nubOrd [meeting (coReached one) | Given{gvCounts = Right one} <- gives], Just joined <- [M.lookup one kept]]
-            made = rcProduct recipe
-         in Worked
-                { wkProcess =
-                    (\ref called unit inventory -> GeneratedProcess ref (buildActivity (dsTexts called) (snd unit) (productLine ReferenceProduct ref (Quantity (rpAmount made) (fst unit) Nothing) : inventory)))
-                        <$> named asked
-                        <*> describedAs model name recipe row
-                        <*> unitNamed (vcUnits (cxVocabulary context)) (saidAt name "product") (rpUnit made)
-                        <* refusing (concatMap NE.toList problems) ()
-                        <*> traverse exchange lines'
-                , wkBuysFrom = [bought | MeetSupplier _ (OfModel bought) <- M.keys kept]
-                , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = counts} <- gives, why <- leftOut cancelled counts]
-                }
+    Just (recipe, row) -> workedOut recipe row
   where
     model :: Indexed
     model = cxModel context
+
+    name :: RecipeName
+    name = vrRecipe variant
+
+    workedOut :: Recipe -> At -> Worked
+    workedOut recipe row =
+        Worked
+            { wkProcess =
+                (\ref called unit inventory -> GeneratedProcess ref (buildActivity (dsTexts called) (snd unit) (productLine ReferenceProduct ref (Quantity (rpAmount made) (fst unit) Nothing) : inventory)))
+                    <$> named asked
+                    <*> describedAs model name recipe row
+                    <*> unitNamed (vcUnits (cxVocabulary context)) (saidAt name "product") (rpUnit made)
+                    <* refusing (concatMap NE.toList problems) ()
+                    <*> traverse exchange [joined | one <- nubOrd (map (meeting . coReached) counted), Just joined <- [M.lookup one kept]]
+            , wkBuysFrom = [bought | MeetSupplier _ (OfModel bought) <- M.keys kept]
+            , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = counts} <- gives, why <- leftOut cancelled counts]
+            }
+      where
+        made :: RecipeProduct
+        made = rcProduct recipe
+
+        scope :: Scope
+        scope = scopeOf model name recipe row
+
+        problems :: [NonEmpty Blocking]
+        gives :: [Given]
+        (problems, gives) = partitionEithers [toEither (given context name line at) | line <- rcLines recipe, at <- maybe [scope] (within model scope) (rlForEach line)]
+
+        counted :: [Counted]
+        counted = [one | Given{gvCounts = Right one} <- gives]
+
+        cancelled, kept :: Map Meeting (NonEmpty Counted)
+        (cancelled, kept) = M.partition cancels (groupInOrder [(meeting (coReached one), one) | one <- counted, coAmount one /= 0])
 
     named :: VariantAsked -> Known ProcessRef
     named = either Failure Success . vaProcess

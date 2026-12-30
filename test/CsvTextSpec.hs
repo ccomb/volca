@@ -43,11 +43,11 @@ spec = do
         it "drops the mark a spreadsheet puts before the first column" $
             (csvHeader <$> readCsv "\xFEFF\&chain,yield\nA,1\n") `shouldBe` Right ["chain", "yield"]
         it "reads the line ends of Windows, and gives each row the line it is on" $
-            (csvRows <$> readCsv "a,b\r\n1,2\r\n\"x\r\ny\",3\r\n4,5") `shouldBe` Right [(2, ["1", "2"]), (3, ["x\r\ny", "3"]), (5, ["4", "5"])]
+            (csvRows <$> readCsv "a,b\r\n1,2\r\n\"x\r\ny\",3\r\n4,5") `shouldBe` Right [AtLine 2 ["1", "2"], AtLine 3 ["x\r\ny", "3"], AtLine 5 ["4", "5"]]
         it "leaves out the rows that hold nothing" $
-            (csvRows <$> readCsv "a,b\n1,2\n\n,\n , \n") `shouldBe` Right [(2, ["1", "2"])]
+            (csvRows <$> readCsv "a,b\n1,2\n\n,\n , \n") `shouldBe` Right [AtLine 2 ["1", "2"]]
         it "reads a cell of spaces as an empty one" $
-            (csvRows <$> readCsv "a,b\n1,  \n") `shouldBe` Right [(2, ["1", ""])]
+            (csvRows <$> readCsv "a,b\n1,  \n") `shouldBe` Right [AtLine 2 ["1", ""]]
         it "says what to write when semicolons part the cells" $
             void (readCsv "chain;yield\nA;1\n") `shouldBe` Left "the cells are parted by semicolons: part them with commas"
         it "refuses a row that is not as wide as the header, by its line" $ do
@@ -69,5 +69,7 @@ spec = do
     describe "withColumn" $ do
         it "puts the column first when it is missing" $
             (showCsv . withColumn "row" (M.fromList [(2, "1"), (3, "2")]) <$> readCsv "a\nx\ny\n") `shouldBe` Right "row,a\n1,x\n2,y\n"
+        it "leaves the rows that hold nothing" $
+            (showCsv . withColumn "row" (M.fromList [(2, "1"), (4, "2")]) <$> readCsv "a\nx\n\ny\n") `shouldBe` Right "row,a\n1,x\n\n2,y\n"
         it "leaves a text that has it" $
             (showCsv . withColumn "row" (M.fromList [(2, "9")]) <$> readCsv "a,row\nx,1\n") `shouldBe` Right "a,row\nx,1\n"
