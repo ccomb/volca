@@ -809,6 +809,8 @@ History of manual bumps:
      changes type, so a cache written just before would keep the credit.
 - 129: a waste an ILCD process gives out is linked to the process of its
      package taking that waste in. Nothing changes type.
+- 130: SupplierClaim gained ClaimRecorded, the supplier a line was recorded
+     with and the database it was found in.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -816,7 +818,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 129
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 130
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
@@ -1732,6 +1734,7 @@ claimedNumber = \case
     ClaimByDatasetNumber n -> Just n
     ClaimByProduct -> Nothing
     ClaimById _ -> Nothing
+    ClaimRecorded _ -> Nothing
     ClaimByName _ -> Nothing
     ClaimByNameAlone _ -> Nothing
 
@@ -1747,6 +1750,7 @@ name it carries like any other.
 claimsAnActivityUUID :: SupplierClaim -> Bool
 claimsAnActivityUUID = \case
     ClaimById _ -> True
+    ClaimRecorded _ -> True
     ClaimByDatasetNumber _ -> False
     ClaimByProduct -> False
     ClaimByName _ -> False
@@ -3271,6 +3275,7 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
                 ClaimByName _ -> []
                 ClaimByNameAlone _ -> []
                 ClaimByDatasetNumber _ -> []
+                ClaimRecorded _ -> []
          in case identityMatches of
                 ((entry, srcDb) : rest)
                     | Just perLine <- signedPerLine (seRefSign entry) flowUnitName ->
@@ -3295,6 +3300,7 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
                 ClaimByName activity -> Just (NamedWithProduct activity)
                 ClaimByNameAlone activity -> Just (NamedAlone activity)
                 ClaimById _ -> Nothing
+                ClaimRecorded _ -> Nothing
                 ClaimByProduct -> Nothing
                 -- An EcoSpold 1 line names a dataset, that is an activity, which
                 -- carries its product's name only in a database read from that format.
@@ -3303,6 +3309,7 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
             , sqUnit = flowUnitName
             , sqClaimedProcess = case claim of
                 ClaimById actUUID -> Just (ProcessRef actUUID fid)
+                ClaimRecorded _ -> Nothing
                 ClaimByProduct -> Nothing
                 ClaimByName _ -> Nothing
                 ClaimByNameAlone _ -> Nothing

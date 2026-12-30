@@ -53,7 +53,7 @@ childTarget :: Database -> Exchange -> Maybe ChildTarget
 childTarget db ex =
     case linkedProducer db ex >>= \pid -> (,) pid <$> getActivity db pid of
         Just row -> Just (Right row)
-        Nothing -> Left <$> exchangeActivityLinkId ex
+        Nothing -> Left <$> statedSupplier ex
 
 {- | The unit the amount on the edge to this child is stated in: the row's own
 reference unit when there is a row, and otherwise the flow's, which is what the

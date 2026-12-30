@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 167** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 168** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -477,6 +477,9 @@ Brightway export writes a row bought from another database (wire
 revision 71).
 ``DATASET_NUMBER``: the number the supplier dataset is published under,
 as EcoSpold 1 writes it.
+``RECORDED``: the supplier that was found and recorded, by its
+identifier and the database it was found in; the line buys from that one
+or from nothing (wire revision 168).
 
 ### `Client`
 
@@ -2616,7 +2619,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None)`
 
 #### Properties
 
@@ -5695,7 +5698,9 @@ what it resolved to; this is the claim itself, which linking never
 rewrites, so a reader can tell what the file asked for from what the
 engine found. ``value`` is the identifier, name or dataset number the
 claim carries, and is ``None`` for `ClaimKind.PRODUCT`, which names
-the supplier by the product row and carries nothing else.
+the supplier by the product row and carries nothing else. ``database`` is
+the one a `ClaimKind.RECORDED` supplier was found in, ``None`` when
+it is the database that holds the line, and ``None`` for every other kind.
 
 Wire revision 23; ``None`` on a technosphere exchange from an older engine.
 
@@ -5703,6 +5708,7 @@ Wire revision 23; ``None`` on a technosphere exchange from an older engine.
 |-------|------|---------|
 | `kind` | `ClaimKind` | _required_ |
 | `value` | `str \| int \| None` | None |
+| `database` | `str \| None` | None |
 
 ### `SupplyChain`
 

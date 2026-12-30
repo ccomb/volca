@@ -1698,6 +1698,7 @@ wasteRoleOf target = \case
     namesATreatment :: SupplierClaim -> Bool
     namesATreatment = \case
         ClaimById _ -> True
+        ClaimRecorded _ -> True
         ClaimByName _ -> True
         ClaimByNameAlone _ -> True
         ClaimByDatasetNumber _ -> True

@@ -50,11 +50,13 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Read as TR
+import qualified Data.UUID as UUID
 import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (statedEntries)
 import Database.ExportNote (ExportNote (..))
 import Database.ExportSupplier (noDependencies)
 import Database.Loader (getReferenceProductUUID, loadDatabase)
+import Database.RecipeFile (SupplierHome (..))
 import Matrix (computeInventoryMatrix)
 import SimaPro.Parser (generateActivityUUID, generateFlowUUID, generateUnitUUID)
 import SubstanceRegistry (Cas (..), readCas)
@@ -262,6 +264,14 @@ spec = describe "BrightwayExcel.Writer" $ do
                     Right Workbook{wbActivities = acts} ->
                         [techSupplierClaim ex | a <- acts, ex@TechnosphereExchange{techRole = Input} <- exchanges a]
                             `shouldBe` [ClaimByNameAlone "natural gas, high pressure"]
+
+        it "names a supplier recorded by its identifier by the product bought, the workbook having no word for the identifier" $
+            withWritten (claimedBy (ClaimRecorded (RecordedSupplier (In "background") UUID.nil))) $
+                parseBrightwayExcel defaultUnitConfig >=> \case
+                    Left err -> expectationFailure (T.unpack err)
+                    Right Workbook{wbActivities = acts} ->
+                        [techSupplierClaim ex | a <- acts, ex@TechnosphereExchange{techRole = Input} <- exchanges a]
+                            `shouldBe` [ClaimByProduct]
 
         it "(i) canonicalizes a non-canonical reference unit, then is a fixed point" $
             -- The parser normalizes a reference product's unit to canonical at

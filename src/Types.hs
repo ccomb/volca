@@ -50,6 +50,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import Database.RecipeFile (SupplierHome (..))
 import GHC.Generics (Generic, Rep)
 import Matrix.Biosphere
 import Matrix.Triples
@@ -470,11 +471,15 @@ data TechnosphereFlow = TechnosphereFlow
 instance ToSchema TechnosphereFlow where
     declareNamedSchema = flowSchema
 
-{- | The schema of a flow, whose @cAS@ is null when the flow states none. Only
-a 'Maybe' field is left out of the required ones on its own.
--}
+-- | The schema of a flow, whose @cAS@ is null when the flow states none.
 flowSchema :: (Typeable flow, Generic flow, GToSchema (Rep flow)) => Proxy flow -> Declare (Definitions Schema) NamedSchema
-flowSchema = fmap (\(NamedSchema name s) -> NamedSchema name (s & required %~ filter (/= "cAS"))) . genericDeclareNamedSchema strippedSchemaOptions
+flowSchema = schemaNullAt "cAS"
+
+{- | The schema of a record one field of which can be null though it is no
+'Maybe': only a 'Maybe' field is left out of the required ones on its own.
+-}
+schemaNullAt :: (Typeable a, Generic a, GToSchema (Rep a)) => Text -> Proxy a -> Declare (Definitions Schema) NamedSchema
+schemaNullAt field = fmap (\(NamedSchema name s) -> NamedSchema name (s & required %~ filter (/= field))) . genericDeclareNamedSchema strippedSchemaOptions
 
 {- | A biosphere flow – an environmental exchange (resource extraction or
 emission). Always carries a `Compartment` identifying the medium.
@@ -576,8 +581,23 @@ data SupplierClaim
       ClaimByNameAlone !Text
     | -- | The number the supplier dataset is published under, as EcoSpold 1 writes it.
       ClaimByDatasetNumber !Int
+    | {- | The supplier that was found and recorded, with the database it was
+      found in. The line buys from that one or from nothing.
+      -}
+      ClaimRecorded !RecordedSupplier
     deriving (Eq, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierClaim)
+
+-- | A supplier as it was recorded when it was found. The line that buys from it carries its product.
+data RecordedSupplier = RecordedSupplier
+    { rsDatabase :: !SupplierHome
+    , rsActivity :: !UUID
+    }
+    deriving (Eq, Show, Generic, NFData, Store)
+    deriving (ToJSON, FromJSON) via (Stripped RecordedSupplier)
+
+instance ToSchema RecordedSupplier where
+    declareNamedSchema = schemaNullAt "database"
 
 -- | The supplier activity a claim names, when it names one by name.
 claimedName :: SupplierClaim -> Maybe Text
@@ -587,11 +607,13 @@ claimedName = \case
     ClaimByProduct -> Nothing
     ClaimById _ -> Nothing
     ClaimByDatasetNumber _ -> Nothing
+    ClaimRecorded _ -> Nothing
 
 -- | The supplier activity a claim names, when it names one by identifier.
 claimedId :: SupplierClaim -> Maybe UUID
 claimedId = \case
     ClaimById actId -> Just actId
+    ClaimRecorded supplier -> Just (rsActivity supplier)
     ClaimByProduct -> Nothing
     ClaimByName _ -> Nothing
     ClaimByNameAlone _ -> Nothing
@@ -943,6 +965,21 @@ exchangeActivityLinkId :: Exchange -> Maybe UUID
 exchangeActivityLinkId TechnosphereExchange{techActivityLinkId = linkId} = linkId
 exchangeActivityLinkId BiosphereExchange{} = Nothing
 exchangeActivityLinkId WasteExchange{waActivityLinkId = linkId} = linkId
+
+{- | The supplier a line names, for what shows or selects it: the one it is
+linked to, or the one recorded for it that no database holds. What computes
+reads the link alone.
+-}
+statedSupplier :: Exchange -> Maybe UUID
+statedSupplier ex = case exchangeActivityLinkId ex of
+    Just supplier -> Just supplier
+    Nothing -> case exchangeSupplierClaim ex of
+        ClaimRecorded supplier -> Just (rsActivity supplier)
+        ClaimByProduct -> Nothing
+        ClaimById _ -> Nothing
+        ClaimByName _ -> Nothing
+        ClaimByNameAlone _ -> Nothing
+        ClaimByDatasetNumber _ -> Nothing
 
 -- | What the source says about where an exchange happens.
 exchangeStatedLocation :: Exchange -> ExchangeLocation

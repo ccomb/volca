@@ -779,6 +779,7 @@ namedSupplier claim flowName = case claim of
     ClaimByNameAlone supplier -> supplier
     ClaimByProduct -> flowName
     ClaimById _ -> flowName
+    ClaimRecorded _ -> flowName
     ClaimByDatasetNumber _ -> flowName
 
 {- | The @reference product@ column: left empty for a supplier named with no
@@ -790,6 +791,7 @@ statedProduct claim flowName = case claim of
     ClaimByName _ -> CText flowName
     ClaimByProduct -> CText flowName
     ClaimById _ -> CText flowName
+    ClaimRecorded _ -> CText flowName
     ClaimByDatasetNumber _ -> CText flowName
 
 -- | Brightway @type@ label for a technosphere role.

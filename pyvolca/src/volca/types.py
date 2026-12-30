@@ -1945,6 +1945,9 @@ class ClaimKind(_StrEnum):
     revision 71).
     ``DATASET_NUMBER``: the number the supplier dataset is published under,
     as EcoSpold 1 writes it.
+    ``RECORDED``: the supplier that was found and recorded, by its
+    identifier and the database it was found in; the line buys from that one
+    or from nothing (wire revision 168).
     """
 
     PRODUCT = "ClaimByProduct"
@@ -1952,6 +1955,7 @@ class ClaimKind(_StrEnum):
     NAME = "ClaimByName"
     NAME_ALONE = "ClaimByNameAlone"
     DATASET_NUMBER = "ClaimByDatasetNumber"
+    RECORDED = "ClaimRecorded"
 
 
 @dataclass(frozen=True)
@@ -1963,19 +1967,25 @@ class SupplierClaim:
     rewrites, so a reader can tell what the file asked for from what the
     engine found. ``value`` is the identifier, name or dataset number the
     claim carries, and is ``None`` for :attr:`ClaimKind.PRODUCT`, which names
-    the supplier by the product row and carries nothing else.
+    the supplier by the product row and carries nothing else. ``database`` is
+    the one a :attr:`ClaimKind.RECORDED` supplier was found in, ``None`` when
+    it is the database that holds the line, and ``None`` for every other kind.
 
     Wire revision 23; ``None`` on a technosphere exchange from an older engine.
     """
 
     kind: ClaimKind
     value: str | int | None = None
+    database: str | None = None
 
     @classmethod
     def from_json(cls, d: dict | None) -> "SupplierClaim | None":
         if not d or "tag" not in d:
             return None
-        return cls(kind=ClaimKind(d["tag"]), value=d.get("contents"))
+        kind, contents = ClaimKind(d["tag"]), d.get("contents")
+        if kind is ClaimKind.RECORDED:
+            return cls(kind=kind, value=contents["activity"], database=contents["database"])
+        return cls(kind=kind, value=contents)
 
 
 @dataclass

@@ -18,23 +18,30 @@ module RecipeFixture (
     ginningRef,
     n2oId,
     vocabulary,
+    fixtureUnits,
+    background,
+    homeDb,
+    recordedDb,
     shouldBeNear,
 ) where
 
 import Data.List (sort)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec (Expectation, expectationFailure)
 
-import CrossDBRegionalLCIAFixture (mkUUID)
-import Database.Line (unitTable)
-import Database.Recipe (Vocabulary (..))
-import Database.RecipeFile (FileName (..))
+import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
+import Database.Block (processesAlone, productKey)
+import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
+import Database.Rebuild (rebuildFromActivities)
+import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
+import Database.RecipeFile (FileName (..), Variant (..), readBook)
 import SubstanceRegistry (Cas (..))
-import Types (BiosphereFlow (..), Compartment (..), Medium (..), ProcessRef (..), TechnosphereFlow (..), Unit (..), processRefText)
+import TestHelpers (mkActivity)
+import Types
 import UnitConversion (UnitConfig, buildFromCSV)
 
 compostRef, ureaRef, gridInRef, gridTrRef, lorryRef, heatRef, farmRef, farmTrRef, ginningRef :: ProcessRef
@@ -55,32 +62,83 @@ n2oId = mkUUID 201
 vocabulary :: Vocabulary
 vocabulary =
     Vocabulary
-        { vcUnits = unitTable units (M.fromList [(unitIdOf name, Unit{unitId = unitIdOf name, unitName = name, unitSymbol = name, unitComment = ""}) | name <- M.keys unitIds])
-        , vcTech = M.fromList [(prProduct ref, product' ref name unit) | (ref, name, unit) <- products]
+        { vcUnits = unitTable fixtureUnits (M.fromList [(unitIdOf name, Unit{unitId = unitIdOf name, unitName = name, unitSymbol = name, unitComment = ""}) | name <- M.keys unitIds])
+        , vcTech = M.fromList [(prProduct (suRef one), productOf one) | one <- suppliers]
         , vcBio = M.singleton n2oId BiosphereFlow{bfId = n2oId, bfName = "Dinitrogen monoxide", bfUnitId = unitIdOf "kg", bfSynonyms = M.empty, bfCAS = CasAbsent, bfSubstanceId = Nothing, bfCompartment = Just (Compartment Air Nothing)}
         , vcWaste = M.empty
         }
   where
-    units :: UnitConfig
-    units = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\nm3,volume,1\n")
+    productOf :: Supplied -> TechnosphereFlow
+    productOf one = TechnosphereFlow{tfId = prProduct (suRef one), tfName = suProduct one, tfUnitId = unitIdOf (suUnit one), tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
 
-    unitIds :: M.Map Text UUID
-    unitIds = M.fromList (zip ["kg", "t", "kWh", "MJ", "t*km", "m3"] (map mkUUID [901 ..]))
+-- | The units the fixture counts in.
+fixtureUnits :: UnitConfig
+fixtureUnits = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\nm3,volume,1\n")
 
-    unitIdOf :: Text -> UUID
-    unitIdOf name = M.findWithDefault UUID.nil name unitIds
+unitIds :: M.Map Text UUID
+unitIds = M.fromList (zip ["kg", "t", "kWh", "MJ", "t*km", "m3"] (map mkUUID [901 ..]))
 
-    products :: [(ProcessRef, Text, Text)]
-    products =
-        [ (compostRef, "compost", "kg")
-        , (ureaRef, "urea", "kg")
-        , (gridInRef, "electricity", "kWh")
-        , (lorryRef, "lorry transport", "t*km")
-        , (heatRef, "heat", "MJ")
-        ]
+unitIdOf :: Text -> UUID
+unitIdOf name = M.findWithDefault UUID.nil name unitIds
 
-    product' :: ProcessRef -> Text -> Text -> TechnosphereFlow
-    product' ref name unit = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf unit, tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
+-- | A process of the background database, as a row of @suppliers.csv@ says it.
+data Supplied = Supplied
+    { suRef :: ProcessRef
+    , suName, suPlace, suProduct, suUnit :: Text
+    }
+
+suppliers :: [Supplied]
+suppliers =
+    [ Supplied compostRef "compost production" "IN" "compost" "kg"
+    , Supplied ureaRef "urea production" "GLO" "urea" "kg"
+    , Supplied gridInRef "electricity supply" "IN" "electricity" "kWh"
+    , Supplied gridTrRef "electricity supply" "TR" "electricity" "kWh"
+    , Supplied lorryRef "lorry transport" "GLO" "lorry transport" "t*km"
+    , Supplied heatRef "heat from liquefied gas" "GLO" "heat" "MJ"
+    ]
+
+-- | The database the model buys from: each of its processes emits 0.1 kg of dinitrogen monoxide.
+background :: SimpleDatabase
+background =
+    SimpleDatabase
+        { sdbActivities = M.fromList [(productKey (suRef one), production one) | one <- suppliers]
+        , sdbTechFlows = vcTech vocabulary
+        , sdbBioFlows = vcBio vocabulary
+        , sdbWasteFlows = M.empty
+        , sdbUnits = unitRowsOf (vcUnits vocabulary)
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+  where
+    production :: Supplied -> Activity
+    production one =
+        (mkActivity (suName one) (productLine ReferenceProduct (suRef one) (Quantity 1 (unitIdOf (suUnit one)) Nothing) : emitted))
+            { activityLocation = suPlace one
+            , activityUnit = suUnit one
+            }
+
+    emitted :: [Exchange]
+    emitted = [flowLine flow Emission 0.1 Nothing | flow <- M.elems (vcBio vocabulary)]
+
+-- | The database that holds the model, before any process: it knows what the background one does.
+homeDb :: Database
+homeDb =
+    (mkDB 0 [] [])
+        { dbTechFlows = sdbTechFlows background
+        , dbBioFlows = sdbBioFlows background
+        , dbWasteFlows = sdbWasteFlows background
+        , dbUnits = sdbUnits background
+        , dbDependsOn = ["background"]
+        }
+
+-- | The processes of the model that can be made, as ordinary written ones.
+recordedDb :: Either Text Database
+recordedDb = do
+    book <- either (Left . T.unlines . NE.toList) Right (readBook chainFiles)
+    let made = generate vocabulary book (M.fromList [(variant, VariantAsked (Right ref) M.empty) | (variant, ref) <- [(Variant "farm" "IN organic", farmRef), (Variant "farm" "TR conventional", farmTrRef), (Variant "ginning" "IN organic", ginningRef)]])
+    rebuildFromActivities fixtureUnits homeDb (processesAlone (M.fromList [(productKey (gpProcess one), gpActivity one) | one <- M.elems (gnReady made)]))
 
 -- | The model as a person sends it, no supplier and no flow looked for yet.
 sentFiles :: M.Map FileName Text
@@ -175,13 +233,13 @@ sentFiles =
 
 -- | The same model once every supplier and flow has been found.
 chainFiles :: M.Map FileName Text
-chainFiles = foldr identified (changed "flows.csv" "kg,,," ("kg,," <> UUID.toText n2oId <> ",") sentFiles) suppliers
+chainFiles = foldr identified (changed "flows.csv" "kg,,," ("kg,," <> UUID.toText n2oId <> ",") sentFiles) found
   where
     identified :: (Text, ProcessRef) -> M.Map FileName Text -> M.Map FileName Text
     identified (words', ref) = changed "suppliers.csv" (words' <> ",,,") (words' <> "," <> processRefText ref <> ",,")
 
-    suppliers :: [(Text, ProcessRef)]
-    suppliers =
+    found :: [(Text, ProcessRef)]
+    found =
         [ ("compost,kg", compostRef)
         , ("urea,kg", ureaRef)
         , ("IN,electricity,kWh", gridInRef)

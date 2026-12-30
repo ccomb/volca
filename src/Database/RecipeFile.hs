@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE LambdaCase #-}
@@ -83,6 +85,7 @@ module Database.RecipeFile (
 
 import Control.DeepSeq (NFData (..))
 import Control.Monad (unless, (>=>))
+import Data.Aeson (FromJSON (..), ToJSON (..))
 import Data.Bifunctor (first)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
@@ -95,6 +98,8 @@ import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes)
+import Data.OpenApi (ToSchema (..))
+import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Store (Store (..))
@@ -104,6 +109,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import GHC.Generics (Generic)
 import TOML (Value, renderTOMLError)
 import qualified TOML
 
@@ -144,7 +150,7 @@ newtype FlowKey = FlowKey Text
     deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
 
 newtype DatabaseName = DatabaseName Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSON, FromJSON)
 
 -- | One recipe computed for one row of the table that gives its variants: at most one process.
 data Variant = Variant
@@ -190,7 +196,19 @@ data TableRow = TableRow
 
 -- | Where a supplier was found: in the database that holds the model, or in one it buys from.
 data SupplierHome = Here | In !DatabaseName
-    deriving (Eq, Ord, Show)
+    deriving (Eq, Ord, Show, Generic, NFData, Store)
+
+-- | On the wire, the name of the database, and null for the one that holds the model.
+instance ToJSON SupplierHome where
+    toJSON = \case
+        Here -> toJSON (Nothing :: Maybe DatabaseName)
+        In name -> toJSON name
+
+instance FromJSON SupplierHome where
+    parseJSON = fmap (maybe Here In) . parseJSON
+
+instance ToSchema SupplierHome where
+    declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy Text)
 
 data SupplierId = SupplierId
     { siHome :: !SupplierHome
