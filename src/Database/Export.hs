@@ -51,6 +51,7 @@ import Data.List.NonEmpty (NonEmpty)
 import Data.UUID (UUID)
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
+import Database.ExportWaste (wastesAsInputs, wastesAsPurchases)
 import Database.FlowRenaming (Decision (..), RenameContext, RenamingOutcome (..), RenamingTables (..), ReportRow (..), inventoryRenamed, renameElementaryFlows, renamed, renamingFile)
 import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
@@ -289,8 +290,15 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     flowLabel fid = maybe (T.pack (show fid)) bfName (M.lookup fid (sdbBioFlows linked))
     -- A SimaPro file writes each place in SimaPro's words, and the report states the place the file writes.
     (sdb, spellingWarnings) = case fmt of
-        SimaProCSV -> SP.inSimaProWords (rtCompartments tables) named
-        _ -> (named, [])
+        SimaProCSV -> SP.inSimaProWords (rtCompartments tables) (wastesAsInputs named)
+        EcoSpold1 -> (wastesAsInputs named, [])
+        BrightwayExcel -> (wastesAsPurchases named, [])
+        EcoSpold2 -> (named, [])
+        ILCDProcess -> (named, [])
+        OpenLcaPackage -> (named, [])
+        OpenLcaImpactCategory -> (named, [])
+        ColumnarCSV -> (named, [])
+        UnknownFormat -> (named, [])
     report = map writtenPlace <$> renamedReport
     writtenPlace row = case rrDecision row of
         d@Renamed{rnTarget = t} -> row{rrDecision = d{rnTarget = t{bfCompartment = maybe (bfCompartment t) bfCompartment (M.lookup (bfId t) (sdbBioFlows sdb))}}}

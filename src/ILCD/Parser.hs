@@ -1570,8 +1570,8 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
     -- waste it still gives out is what leaves that system untreated, the
     -- elementary flow of medium Waste a SimaPro final waste flow is (#402).
     -- A unit process's waste goes on to a treatment, so it stays a waste
-    -- output. An ILCD file never says which treatment of its own package takes
-    -- it, so only a treatment in another database may answer it.
+    -- output, which a process of the package taking that waste in answers
+    -- ('fixActivityExchanges'), or else a treatment in another database.
     aggregated :: Bool
     aggregated = isLciResult (iprProcessType p)
 
@@ -1675,8 +1675,9 @@ names the flow, never the process.
 type SupplierIndex = M.Map UUID (NE.NonEmpty ILCDProducer)
 
 {- | The database with each input linked: to the supplier the life cycle
-models agree on, else by the line's location and the ranking; and with each
-model as a product system.
+models agree on, else by the line's location and the ranking; with each waste
+given out linked to a process taking it in, by that location and ranking; and
+with each model as a product system.
 -}
 fixILCDActivityLinks :: M.Map UUID (M.Map Text Text) -> M.Map UUID ModelRaw -> SimpleDatabase -> IO SimpleDatabase
 fixILCDActivityLinks renamed models db = do
@@ -1791,7 +1792,17 @@ fixActivityExchanges idx choices activity act =
                     , waActivityLinkId = Just supplier
                     }
             Nothing -> ex
-    fixEx ex@WasteExchange{} = ex
+    -- A waste given out goes to a process whose reference is taking that waste
+    -- in, found by the same lookup, and to no process giving it out too. The
+    -- models are not asked: they connect an input to what supplies it.
+    fixEx ex@WasteExchange{waFlowId = fid, waIsInput = False, waLocation = loc} =
+        case ranked (supplierAmong (\p -> ipReference p == TakesIn && ipActivity p /= activity) loc fid) of
+            Just (ProcessRef treatment waste) ->
+                ex
+                    { waFlowId = waste
+                    , waActivityLinkId = Just treatment
+                    }
+            Nothing -> ex
 
     -- The supplier the life cycle models agree on comes before any the file leaves to the reader.
     modelled :: Exchange -> Maybe ProcessRef

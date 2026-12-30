@@ -807,6 +807,8 @@ History of manual bumps:
 - 128: a waste output to a treatment of its own database whose reference is
      positive asks it to run forward, where it ran it backwards. Nothing
      changes type, so a cache written just before would keep the credit.
+- 129: a waste an ILCD process gives out is linked to the process of its
+     package taking that waste in. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -814,7 +816,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 128
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 129
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

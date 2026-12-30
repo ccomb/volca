@@ -25,6 +25,7 @@ module WholeProcessFixture (
     sameProcesses,
     litre,
     megajoule,
+    cubicMetre,
     kitchenUnits,
 
     -- * The same factory, as an author states it

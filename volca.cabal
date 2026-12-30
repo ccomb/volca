@@ -216,6 +216,7 @@ library
                      , Database.ExportDocumentation
                      , Database.ExportNote
                      , Database.ExportSupplier
+                     , Database.ExportWaste
                      , Search.Normalize
                      , Search.BM25
                      , Search.BM25.Types
@@ -488,6 +489,7 @@ test-suite lca-tests
                      , RecipeFixture
                      , RecipeFileSpec
                      , RecipeSpec
+                     , ReadBackFixture
                      , OlcaSchemaPackageSpec
                      , OlcaSchemaParserSpec
                      , OlcaSchemaWriterSpec
