@@ -99,6 +99,8 @@ import Types (
     exchangeIsProductOutput,
     exchangeIsReference,
     exchanges,
+    findProcessId,
+    getActivity,
     packExchanges,
     processRefText,
     toSimpleDatabase,
@@ -633,16 +635,21 @@ writeEmittingFactory manager name = do
     emitted :: AuthoredLine
     emitted = AuthoredLine (AuthoredBio (FlowByName "Carbon dioxide, fossil" (Compartment Air Nothing) "kg") Emission 1 Nothing Nothing Nothing) FromCall
 
--- | What the process of each product of the factory emits, the largest first.
+-- | What the processes of the sugar, the molasses and the pulp of the factory emit, in this order.
 factoryEmissions :: Database -> [Double]
-factoryEmissions db = sortOn negate [exchangeAmount ex | a <- V.toList (dbActivities db), activityName a == "Sugar factory", ex@BiosphereExchange{} <- exchanges a]
+factoryEmissions db =
+    [ exchangeAmount ex
+    | ProcessRef activity product' <- map madeHere ["white sugar", "molasses", "dried pulp"]
+    , Just act <- [getActivity db =<< findProcessId db activity product']
+    , ex@BiosphereExchange{} <- exchanges act
+    ]
 
--- | 86.01, 7.33 and 6.66 %: each amount at its price, over the three together.
+-- | 86.01, 6.66 and 7.33 %: each amount at its price, over the three together.
 pricedShares :: [Double]
 pricedShares = map (/ sum values) values
   where
     values :: [Double]
-    values = [1 * 595, 0.373 * 136, 0.253 * 182]
+    values = [1 * 595, 0.253 * 182, 0.373 * 136]
 
 -- | The child divided by the model the text of a file describes.
 deriveWith :: DatabaseManager -> Text -> IO Database

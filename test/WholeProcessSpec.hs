@@ -18,9 +18,9 @@ import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.Aeson (Value (..), parseJSON, withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString.Lazy as BL
-import Data.List (sort)
+import Data.List (sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust, isNothing, mapMaybe)
+import Data.Maybe (isJust, isNothing, mapMaybe, maybeToList)
 import qualified Data.Set as S
 import Data.Store (decode, encode)
 import Data.Text (Text)
@@ -343,8 +343,8 @@ spec = describe "WholeProcess" $ do
             allKept format db = do
                 again <- readBack format db
                 forM_ ["white sugar", "molasses", "dried pulp", "candy"] $ \name -> do
-                    kept <- contentOf name again
-                    contentOf name db >>= (`shouldSatisfy` sameContent kept)
+                    both <- (,) <$> contentOf name again <*> contentOf name db
+                    both `shouldSatisfy` uncurry sameContent
 
         -- The waste is apart: the other formats refuse, lose or turn round the one any process sends to such a treatment.
         forM_ [EcoSpold2, EcoSpold1, SimaProCSV, ILCDProcess, OpenLcaPackage, BrightwayExcel] $ \format ->
@@ -489,11 +489,20 @@ readBack format db = withSystemTempDirectory "exported" $ \dir -> do
     right :: Either Text a -> IO a
     right = either (fail . T.unpack) pure
 
--- | What a file says of the process of a product, without the names: a format may add to one the place, or the process making it.
+-- | A line of a process: what it brings or takes, and how much of it.
+data Line = Line
+    { liName :: Text
+    , liSupplier :: Maybe Text
+    -- ^ A format may name an input by the process it comes from.
+    , liUnit :: Text
+    , liAmount :: Double
+    }
+    deriving (Show)
+
+-- | What a file says of the process of a product.
 data Content = Content
     { coMade :: Double
-    , coLines :: [(Text, Double)]
-    -- ^ The unit and the amount of each line.
+    , coLines :: [Line]
     , coEmitted :: Double
     -- ^ By one unit of the product, its suppliers included.
     }
@@ -506,7 +515,7 @@ contentOf name db = case [(pid, act) | (pid, act) <- zip [0 ..] (V.toList (dbAct
         pure
             Content
                 { coMade = sum [exchangeAmount ex | ex <- exchanges act, exchangeIsReference ex]
-                , coLines = sort [(unitOf ex, exchangeAmount ex) | ex <- exchanges act, not (exchangeIsReference ex)]
+                , coLines = sortOn (\line -> (liUnit line, liAmount line)) [Line (nameOf ex) (supplierOf ex) (unitOf ex) (exchangeAmount ex) | ex <- exchanges act, not (exchangeIsReference ex)]
                 , coEmitted = emission
                 }
     found -> fail (show (length found) <> " processes make " <> T.unpack name)
@@ -514,14 +523,29 @@ contentOf name db = case [(pid, act) | (pid, act) <- zip [0 ..] (V.toList (dbAct
     makes :: Exchange -> Bool
     makes ex = exchangeIsReference ex && maybe False (T.isPrefixOf name . T.toLower . tfName) (M.lookup (exchangeFlowId ex) (dbTechFlows db))
 
+    nameOf :: Exchange -> Text
+    nameOf = maybe "no name" (T.toLower . flowKindName) . lookupExchangeFlow db
+
+    supplierOf :: Exchange -> Maybe Text
+    supplierOf ex = do
+        activity <- exchangeActivityLinkId ex
+        T.toLower . activityName <$> (getActivity db =<< findProcessId db activity (exchangeFlowId ex))
+
     unitOf :: Exchange -> Text
     unitOf ex = maybe "no unit" unitName (M.lookup (exchangeUnitId ex) (dbUnits db))
 
+-- | Whether the content read back is the one written. A name may have gained the place, or the process making it.
 sameContent :: Content -> Content -> Bool
-sameContent a b = map fst (coLines a) == map fst (coLines b) && and (zipWith (withinTolerance 1e-9) (amounts a) (amounts b))
+sameContent readBack written =
+    length (coLines readBack) == length (coLines written)
+        && and (zipWith sameLine (coLines readBack) (coLines written))
+        && and (zipWith (withinTolerance 1e-9) (amounts readBack) (amounts written))
   where
+    sameLine :: Line -> Line -> Bool
+    sameLine back line = liUnit back == liUnit line && any (`T.isPrefixOf` liName back) (liName line : maybeToList (liSupplier line))
+
     amounts :: Content -> [Double]
-    amounts content = coMade content : coEmitted content : map snd (coLines content)
+    amounts content = coMade content : coEmitted content : map liAmount (coLines content)
 
 -- | The context a write or an edit of this database is judged in.
 kitchenContext :: Database -> AuthorContext
