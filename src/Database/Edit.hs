@@ -1791,19 +1791,21 @@ editFlows manager dbName origin stated edits = do
 
     record :: Database -> [Either FlowEdit FlowLine] -> IO (Either WriteRefusal FlowsReport)
     record before found = case partitionEithers found of
-        (unchanged, []) -> pure (Right (report before unchanged [] True []))
+        (unchanged, []) -> pure (Right (report before unchanged [] MutationOutcome{moPersisted = True, moWarnings = []}))
         (unchanged, flowLines) -> do
             outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (FlowsEdited flowLines)))
-            pure (bimap WriteFailed (\done -> report before unchanged flowLines (moPersisted done) (moWarnings done)) outcome)
+            pure (bimap WriteFailed (report before unchanged flowLines) outcome)
 
-    report :: Database -> [FlowEdit] -> [FlowLine] -> Bool -> [Text] -> FlowsReport
-    report before unchanged flowLines =
+    report :: Database -> [FlowEdit] -> [FlowLine] -> MutationOutcome -> FlowsReport
+    report before unchanged flowLines done =
         FlowsReport
             [flow | CasLine flow _ _ <- flowLines]
             [flow | SetCas flow _ <- unchanged]
             [rfFlow refiling | SubcompartmentLine refiling <- flowLines]
             [flow | SetSubcompartment flow _ <- unchanged]
             (length [() | SubcompartmentLine refiling <- flowLines, _ <- drawnByModel before (rfFlow refiling)])
+            (moPersisted done)
+            (moWarnings done)
 
     -- The lines of the processes the model computes that exchange this flow: they follow the files, not the journal's count.
     drawnByModel :: Database -> UUID.UUID -> [Exchange]
