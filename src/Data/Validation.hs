@@ -14,6 +14,8 @@ module Data.Validation (
     Validation (..),
     toEither,
     failure,
+    refusing,
+    andThen,
 ) where
 
 import Data.List.NonEmpty (NonEmpty)
@@ -50,3 +52,15 @@ validators where each leaf check produces exactly one error message.
 -}
 failure :: e -> Validation (NonEmpty e) a
 failure = Failure . NE.singleton
+
+-- | The value when nothing stands against it, else everything that does.
+refusing :: [e] -> a -> Validation (NonEmpty e) a
+refusing problems a = maybe (Success a) Failure (NE.nonEmpty problems)
+
+{- | A second check that needs what the first one found. It runs on a success
+only, so what it would have refused is not said beside the first failure: that
+is why it has a name of its own rather than being '>>='.
+-}
+andThen :: Validation e a -> (a -> Validation e b) -> Validation e b
+andThen (Failure e) _ = Failure e
+andThen (Success a) next = next a
