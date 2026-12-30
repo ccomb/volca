@@ -48,6 +48,7 @@ library
                      , Usage
                      , App.Env
                      , App.Idle
+                     , Data.CsvText
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
@@ -86,8 +87,10 @@ library
                      , Database.Manager
                      , Database.Allocation
                      , Database.ActivityEntry
+                     , Database.EntryKind
                      , Database.Author
                      , Database.Block
+                     , Database.Line
                      , Database.Rebuild
                      , Database.Child
                      , Database.SystemModel
@@ -99,6 +102,8 @@ library
                      , Database.Cutoffs
                      , Database.CrossLinking
                      , Database.RelinkMapping
+                     , Database.Recipe
+                     , Database.RecipeFile
                      , Database.MatrixBuild
                      , Database.Patch
                      , Database.Quality
@@ -469,6 +474,7 @@ test-suite lca-tests
                      , SensitivitySpec
                      , CrossDBSubstitutionSpec
                      , GapReportSpec
+                     , CsvTextSpec
                      , CutoffsSpec
                      , ComputeWithCutoffsSpec
                      , LinkingReportSpec
@@ -481,6 +487,9 @@ test-suite lca-tests
                      , DependencyChoiceSpec
                      , OlcaSchemaSpec
                      , OlcaPackageFixture
+                     , RecipeFixture
+                     , RecipeFileSpec
+                     , RecipeSpec
                      , ReadBackFixture
                      , OlcaSchemaPackageSpec
                      , OlcaSchemaParserSpec

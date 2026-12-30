@@ -74,7 +74,7 @@ import qualified Data.UUID as UUID
 
 import Data.Indexing (groupInOrder)
 import Database.FlowTarget (FactorRow, FlowTarget (..), Subcompartments (..), simaProFlowId)
-import EcoSpold.Common (showFFloatTrim)
+import EcoSpold.Common (formatPlain)
 import Geographies (extractLocationSuffix, placeInName)
 import Method.Mapping (flowMediumSub, viewFor)
 import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Redirect (..), Subcompartment (..), lookupEnergyDensity)
@@ -703,7 +703,7 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
                 , unit
                 , UUID.toText (bfId t)
                 , list
-                , T.intercalate ";" [u <> "=" <> number k | (u, k) <- M.toList factors]
+                , T.intercalate ";" [u <> "=" <> formatPlain k | (u, k) <- M.toList factors]
                 , T.intercalate ";" (map ruleText (NE.toList rules) <> settledText settled)
                 , placeText place
                 , ""
@@ -765,4 +765,3 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         PlaceNotWritten _ -> ""
         LinePlaceApart _ _ -> ""
     named fs = T.intercalate ";" [bfName f <> " (" <> placeOf f <> ")" | f <- fs]
-    number k = let written = T.pack (showFFloatTrim k) in fromMaybe written (T.stripSuffix ".0" written)

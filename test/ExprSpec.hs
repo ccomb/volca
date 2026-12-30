@@ -8,6 +8,7 @@ module ExprSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.Aeson (encode)
+import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Data.List (nub, sort)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -19,7 +20,7 @@ import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Gen, arbitrary, arbitraryBoundedEnum, choose, elements, forAll, oneof, sized, vectorOf, (===))
 
 import API.Types.Formula (FormulaFunction (..), FormulaLanguage (..), formulaLanguage)
-import Expr (Dialect (..), Formula (..), Refusal (..), Unsettled (..), collectIdentifiers, describeRefusal, settle, translate)
+import Expr (CellRef (..), Dialect (..), Formula, FormulaOf (..), RecipeLeaf (..), Refusal (..), Unsettled (..), collectIdentifiers, describeRefusal, fillFormula, readFormula, readRecipeFormula, settle, translate)
 import qualified Expr
 
 olca :: [(Text, Double)] -> Text -> Either Refusal Double
@@ -285,6 +286,30 @@ spec = do
         it "sends a formula as a tree: a number, a name in lower case, or a call spelled as it is written" $
             encode <$> Expr.readFormula Volca "-2 * Yield + if(a > 1; sqrt(b); 0)"
                 `shouldBe` Right "[\"+\",[\"*\",[\"-\",2],\"yield\"],[\"if\",[\">\",\"a\",1],[\"sqrt\",\"b\"],0]]"
+
+    describe "readRecipeFormula" $ do
+        it "reads a column of the recipe's own row, and one of a table a column leads to" $
+            readRecipeFormula "quantity * fertiliser.n_content"
+                `shouldBe` Right (Binary Expr.Multiply (Name (Cell (OwnColumn "quantity"))) (Name (Cell (TableColumn "fertiliser" "n_content"))))
+        it "reads a total over the rows of a table, in any case" $ do
+            readRecipeFormula "total(fertiliser_use; quantity)" `shouldBe` Right (Name (Total "fertiliser_use" (Name (OwnColumn "quantity"))))
+            readRecipeFormula "Total(fertiliser_use, quantity * fertiliser.n_content)"
+                `shouldBe` Right (Name (Total "fertiliser_use" (Binary Expr.Multiply (Name (OwnColumn "quantity")) (Name (TableColumn "fertiliser" "n_content")))))
+        it "calls the functions of Volca's language beside it" $
+            readRecipeFormula "max(subtotal; 2)" `shouldBe` Right (Variadic Expr.Maximum (Name (Cell (OwnColumn "subtotal")) :| [Literal 2]))
+        it "refuses a total within a total, saying so" $
+            readRecipeFormula "total(a; total(b; c))" `shouldBe` Left (Unreadable "a total cannot be taken within a total")
+        it "refuses a path of more than one step" $
+            readRecipeFormula "place.country.grid" `shouldSatisfy` isLeft
+        it "adds nothing to Volca's own language" $ do
+            Expr.functionNames `shouldNotContain` ["total"]
+            readFormula Volca "fertiliser.n_content" `shouldSatisfy` isLeft
+            readFormula Volca "total(a; b)" `shouldSatisfy` isLeft
+
+    describe "fillFormula" $
+        it "puts a formula in the place of each leaf, in the order they are read" $
+            fillFormula (\name -> if name == "a" then Binary Expr.Add (Name 1) (Name 2) else Name (3 :: Int)) (Binary Expr.Multiply (Name ("a" :: Text)) (Name "b"))
+                `shouldBe` Binary Expr.Multiply (Binary Expr.Add (Name 1) (Name 2)) (Name 3)
 
     describe "translate" $ do
         it "writes SimaPro's functions by Volca's names, without its comment" $ do

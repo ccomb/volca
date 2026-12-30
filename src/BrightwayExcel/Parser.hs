@@ -75,7 +75,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.ActivityEntry (ActivityEntry, EntryText (..), applyEntries, entryKey, readEntryKey, readStatedEntry)
-import EcoSpold.Common (showFFloatTrim)
+import EcoSpold.Common (formatPlain)
 import qualified Expr
 import Progress (ProgressLevel (..), reportProgress)
 import SimaPro.Parser (
@@ -772,7 +772,7 @@ rawToActivity cfg own WorkbookParameters{wpGlobals = globals, wpGroups = groups}
     entryValue :: CellValue -> Maybe Text
     entryValue = \case
         CellText text -> Just text
-        CellNumber n -> let written = T.pack (showFFloatTrim n) in Just (fromMaybe written (T.stripSuffix ".0" written))
+        CellNumber n -> Just (formatPlain n)
 
     warnings =
         groupWarnings
