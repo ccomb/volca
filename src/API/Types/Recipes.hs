@@ -59,7 +59,7 @@ data RecipesTrialAPI = RecipesTrialAPI
     { rtaWrite :: RecipesAPI
     -- ^ What the write would answer
     , rtaRefusals :: [Text]
-    -- ^ What would refuse the write; empty when it would go through
+    -- ^ What would refuse a write that changes something
     , rtaMethods :: [TrialMethodAPI]
     -- ^ The impact categories of the scores
     , rtaProcesses :: [TriedProcessAPI]
@@ -347,9 +347,9 @@ data RecipesSheetAPI = RecipesSheetAPI
     -- ^ What each file says, with what the engine found of its suppliers and its flows: a table as its @columns@ and its @rows@, a recipe as its keys and values. A write takes it back in this form
     , rshVariants :: [SheetVariantAPI]
     , rshChoices :: [SupplierChoiceAPI]
-    -- ^ The suppliers to choose: no process, or several, have the words of their row
+    -- ^ The suppliers to choose: no process answers their row, or several do
     , rshRefusals :: [Text]
-    -- ^ What would refuse the write; empty when it would go through
+    -- ^ What would refuse a write that changes something
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipesSheetAPI)
@@ -392,7 +392,7 @@ data SupplierChoiceAPI = SupplierChoiceAPI
     { schSupplier :: Text
     -- ^ The row of @suppliers.csv@
     , schMatching :: Bool
-    -- ^ True when each of these has the words of the row, false when none has and these come nearest
+    -- ^ True when each of these answers the row, by its words or by its identifier, false when none does and these come nearest
     , schCandidates :: [SupplierCandidateAPI]
     }
     deriving (Generic)

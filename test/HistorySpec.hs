@@ -117,23 +117,23 @@ spec = describe "Database.History" $ do
                 , Entry "t" Nothing Nothing (Change nothingStated (Deleted ["a_b"]))
                 , wrote [("chain.csv", Just "")] [("farm", [("TR conventional", Nothing), ("ML", Just "f3_c")]), ("ginning", [("ML", Just "g_c")])]
                 ]
-                `shouldBe` [ ("Wrote the process model: chain.csv, farm.toml", ["Made 2 processes"])
+                `shouldBe` [ ("Changed a family of processes: chain.csv, farm.toml", ["Made 2 processes"])
                            , ("Deleted 1 process", ["\"a_b\""])
-                           , ("Wrote the process model: chain.csv", ["Made 2 processes", "Removed 1 process"])
+                           , ("Changed a family of processes: chain.csv", ["Made 2 processes", "Removed 1 process"])
                            ]
 
         it "says neither when the processes stay the same, a recipe under another file name included" $
             told [wrote [("farm.toml", Just "")] [("farm", farm)], wrote [("farm.toml", Nothing), ("growing.toml", Just "")] [("farm", [(key, Nothing) | (key, _) <- farm]), ("growing", farm)]]
-                `shouldBe` [ ("Wrote the process model: farm.toml", ["Made 2 processes"])
-                           , ("Wrote the process model: growing.toml", ["Removed the file farm.toml"])
+                `shouldBe` [ ("Changed a family of processes: farm.toml", ["Made 2 processes"])
+                           , ("Changed a family of processes: growing.toml", ["Removed the file farm.toml"])
                            ]
 
         it "is said to draw a flow filed elsewhere when no process written by hand exchanged it" $
             told [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [SubcompartmentLine (Refiling UUID.nil (NamedSubcompartment "river") UUID.nil 0)]))]
-                `shouldBe` [("Corrected 1 flow", [UUID.toText UUID.nil <> " filed river, in the process model"])]
+                `shouldBe` [("Corrected 1 flow", [UUID.toText UUID.nil <> " filed river, in a family of processes"])]
 
         it "names no file when a write only made what had been waiting" $
-            told [wrote [] [("farm", farm)]] `shouldBe` [("Wrote the process model", ["Made 2 processes"])]
+            told [wrote [] [("farm", farm)]] `shouldBe` [("Changed a family of processes", ["Made 2 processes"])]
 
     it "says a database written from an empty one modifies no original" $ do
         let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))

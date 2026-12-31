@@ -42,7 +42,7 @@ import Database.Loader (GapEdge (..), GapReason (..), lostDemands)
 import Database.Manager (DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), RelinkOutcome (..), addDependencyToStaged, finalizeDatabase, linkedAgain, withReservedName)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), Transfer (..), applyRecipes, applyTransfer, insertActivities)
 import Database.Recipe (Blocking (..), Counted (..), Given (..), Reached (..), Uncounted (..), blockingText)
-import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, LineName (..), RecipeBook, RecipeLine (..), SupplierHome (..), SupplierKey, Variant (..), VariantLine (..), bookTexts, readBook)
+import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, LineName (..), RecipeBook, RecipeLine (..), SupplierHome (..), SupplierKey, SupplierWords (..), Variant (..), VariantLine (..), bookTexts, readBook)
 import Database.RecipeWrite
 import Database.UploadedDatabase (getDatabaseUploadsDir)
 import PackedLines (pack)
@@ -102,7 +102,7 @@ fillBookSpec = describe "fillBook" $ do
         it "is found by its name, its place and its product, and nothing else of the files changes" $ do
             found <- filling sentFiles
             bookTexts (fiBook found) `shouldBe` chainFiles
-            (fiMissingSuppliers found, fiMissingFlows found, fiWarnings found) `shouldBe` (M.empty, M.empty, [])
+            (missingIn found, fiMissingFlows found, fiWarnings found) `shouldBe` (M.empty, M.empty, [])
             fiChanged found
                 `shouldBe` [ recordedAs (Left key) Nothing (Just ref) (Just "background")
                            | (key, ref) <- [("compost", compostRef), ("grid_in", gridInRef), ("grid_tr", gridTrRef), ("lorry", lorryRef), ("lpg_heat", heatRef), ("urea", ureaRef)]
@@ -132,20 +132,20 @@ fillBookSpec = describe "fillBook" $ do
         it "is not chosen among several of the same words: the answer names them all" $ do
             own <- built (insertActivities fixtureUnits [inserted diggerRef (activityMaking "compost production" diggerRef){activityLocation = "IN"}] homeDb)
             found <- fillingIn (buyingFrom [("background", background)] own) noRecipes (suppliers "compost,background" "compost,")
-            fiMissingSuppliers found
+            missingIn found
                 `shouldBe` M.singleton "compost" (Blocking ("suppliers.csv, compost: several processes have this name, this place and this product: write in id the one that is meant, " <> processRefText diggerRef <> " (in this database) or " <> processRefText compostRef <> " (in background)"))
 
         it "that no process answers comes with the nearest, their place and their product" $ do
             found <- filling (suppliers "compost production" "composted production")
-            fiMissingSuppliers found
+            missingIn found
                 `shouldBe` M.singleton "compost" (Blocking "suppliers.csv, compost: no process of background has this name, this place and this product; nearest: compost production (IN), which makes compost; urea production (GLO), which makes urea")
             supplierIds found `shouldSatisfy` notElem (processRefText compostRef)
 
         it "is not found under another case, nor in another place" $ do
             shouted <- filling (suppliers "compost production" "Compost production")
-            M.keys (fiMissingSuppliers shouted) `shouldBe` ["compost"]
+            M.keys (missingIn shouted) `shouldBe` ["compost"]
             moved <- filling (suppliers "compost production,IN" "compost production,TR")
-            M.keys (fiMissingSuppliers moved) `shouldBe` ["compost"]
+            M.keys (missingIn moved) `shouldBe` ["compost"]
 
         it "given by its identifier has the words it lacks filled in" $ do
             found <- filling (suppliers "compost,background,compost production,IN,compost,kg," ("compost,background,,,,," <> processRefText compostRef))
@@ -162,19 +162,19 @@ fillBookSpec = describe "fillBook" $ do
 
         it "has its unit read whatever its spelling" $ do
             found <- fillingIn (buyingFrom [("background", background)] emptyDb){wcUnits = spelledUnits} noRecipes (suppliers "compost,kg" "compost,kilogram")
-            M.keys (fiMissingSuppliers found) `shouldBe` []
+            M.keys (missingIn found) `shouldBe` []
 
         it "already recorded, that no database holds any more, is lost: nothing is refused and its words stay" $ do
             found <- fillingIn (buyingFrom [] homeDb) (madeOf chainFiles chainMade) (changed "chain.csv" "1.60" "1.70" chainFiles)
             fiLost found `shouldBe` ["compost", "grid_in", "grid_tr", "lorry", "lpg_heat", "urea"]
-            fiMissingSuppliers found `shouldBe` M.empty
+            missingIn found `shouldBe` M.empty
             fiChanged found `shouldBe` []
             fileOf "suppliers.csv" (bookTexts (fiBook found)) `shouldBe` fileOf "suppliers.csv" chainFiles
 
         it "newly written, that no database holds, is not found" $ do
             found <- fillingIn (buyingFrom [("background", without compostRef)] emptyDb) noRecipes chainFiles
             fiLost found `shouldBe` []
-            fiMissingSuppliers found
+            missingIn found
                 `shouldBe` M.singleton "compost" (Blocking ("suppliers.csv, compost: no process has the identifier " <> processRefText compostRef <> "; nearest: urea production (GLO), which makes urea"))
 
         it "held by another database than the one named is said to be there, and its row stays" $ do
@@ -187,9 +187,9 @@ fillBookSpec = describe "fillBook" $ do
         it "held by several others, and not by the one named, is not chosen among them" $ do
             let moved = buyingFrom [("background", without compostRef), ("release-1", background), ("release-2", background)] homeDb
             fresh <- fillingIn moved noRecipes chainFiles
-            fiMissingSuppliers fresh `shouldBe` M.singleton "compost" (Blocking "suppliers.csv, compost: release-1 and release-2 hold this process, and background does not: write in database the one that is meant")
+            missingIn fresh `shouldBe` M.singleton "compost" (Blocking "suppliers.csv, compost: release-1 and release-2 hold this process, and background does not: write in database the one that is meant")
             kept <- fillingIn moved (madeOf chainFiles chainMade) chainFiles
-            (fiSeveral kept, fiMissingSuppliers kept) `shouldBe` (M.singleton "compost" ("release-1" :| ["release-2"]), M.empty)
+            (fiSeveral kept, missingIn kept) `shouldBe` (M.singleton "compost" ("release-1" :| ["release-2"]), M.empty)
 
         it "that this model makes becomes the variant it is, by its words or by its identifier" $ do
             let farm = minted "farm" "IN organic"
@@ -224,13 +224,13 @@ fillBookSpec = describe "fillBook" $ do
 
         it "that treats a waste counted in another unit than its flow cannot serve: nothing converts into it" $ do
             found <- fillingIn (buyingFrom [("background", treating "t")] emptyDb) noRecipes discarding
-            fiMissingSuppliers found
+            missingIn found
                 `shouldBe` M.singleton "sludge" (Blocking "suppliers.csv, sludge: this supplier is counted in \"t\", and what it treats in \"kg\": an amount handed to it cannot be converted")
             afWaste (fiFlows found) `shouldBe` []
 
         it "of a database that is not loaded waits for it" $ do
             found <- fillingIn (buyingFrom [] emptyDb) noRecipes sentFiles
-            M.lookup "compost" (fiMissingSuppliers found) `shouldBe` Just (Blocking "suppliers.csv, compost: background is not loaded")
+            M.lookup "compost" (missingIn found) `shouldBe` Just (Blocking "suppliers.csv, compost: background is not loaded")
 
     describe "a flow" $ do
         it "that no database holds waits for the reason to create it" $ do
@@ -334,30 +334,6 @@ fillBookSpec = describe "fillBook" $ do
 
     recordedAs :: Either SupplierKey FlowKey -> Maybe ProcessRef -> Maybe ProcessRef -> Maybe DatabaseName -> Changed
     recordedAs key before after place = Changed{chKey = key, chBefore = processRefText <$> before, chAfter = processRefText <$> after, chDatabase = place}
-
-    without :: ProcessRef -> SimpleDatabase
-    without gone = background{sdbActivities = M.delete (productKey gone) (sdbActivities background)}
-
-    -- The background and the treatment of a waste, this being the unit it takes it in.
-    treating :: Text -> SimpleDatabase
-    treating unit =
-        background
-            { sdbActivities = M.insert (productKey sludgeRef) treatment (sdbActivities background)
-            , sdbTechFlows = M.insert (prProduct sludgeRef) (productFlowOf sludgeRef "sludge" (unitIdOf "kg")) (sdbTechFlows background)
-            }
-      where
-        treatment :: Activity
-        treatment = (mkActivity "sludge treatment" [productLine ReferenceInput sludgeRef (Quantity 1 (unitIdOf unit) Nothing)]){activityLocation = "IN", activityUnit = unit}
-
-        sludgeRef :: ProcessRef
-        sludgeRef = ProcessRef (mkUUID 301) (mkUUID 302)
-
-    -- The model as it is sent, its farm handing a waste to that treatment.
-    discarding :: M.Map FileName Text
-    discarding =
-        M.insert "common.csv" "lorry,lpg_heat,n2o,sludge\nlorry,lpg_heat,n2o,sludge\n" $
-            M.adjust (<> "\n[[wastes]]\nline     = \"sludge\"\nsupplier = \"common.sludge\"\namount   = \"0.1\"\nunit     = \"kg\"\n") "farm.toml" $
-                M.adjust (<> "sludge,background,sludge treatment,IN,sludge,kg,,,\n") "suppliers.csv" sentFiles
 
 planRecipesSpec :: Spec
 planRecipesSpec = do
@@ -683,6 +659,17 @@ planRecipesSpec = do
             several <- sheeting (beside own) (changed "suppliers.csv" "compost,background" "compost," sentFiles)
             M.map refsOf (shChoices several) `shouldBe` M.singleton "compost" (Right (diggerRef :| [compostRef]))
 
+        it "gives the databases to choose from when several hold the process of an identifier" $ do
+            sheet <- sheeting (buyingFrom [("background", without compostRef), ("release-1", background), ("release-2", background)] homeDb) chainFiles
+            M.map homesOf (shChoices sheet) `shouldBe` M.singleton "compost" [In "release-1", In "release-2"]
+
+        it "gives nothing to choose when another choice would change nothing" $ do
+            away <- sheeting (buyingFrom [] emptyDb) sentFiles
+            M.keys (shChoices away) `shouldBe` []
+            map blockingText (foldMap svWaits (M.lookup farmIn (shVariants away))) `shouldContain` ["suppliers.csv, compost: background is not loaded"]
+            otherUnit <- sheeting (buyingFrom [("background", treating "t")] emptyDb) discarding
+            M.keys (shChoices otherUnit) `shouldBe` []
+
         it "says what would refuse the write, and still gives the lines" $ do
             sheet <- sheeting (beside emptyDb) (withAltitude sentFiles)
             shRefusals sheet `shouldBe` ["chain.csv: altitude is read by no recipe"]
@@ -696,6 +683,11 @@ planRecipesSpec = do
 
     linesOfSheet :: Variant -> Sheet -> [(Text, Either (NonEmpty Blocking) Given)]
     linesOfSheet one sheet = [(name, line) | Just found <- [M.lookup one (shVariants sheet)], (written, line) <- svLines found, let LineName name = rlName (vlLine written)]
+
+    homesOf :: Choice -> [SupplierHome]
+    homesOf = \case
+        Nearest _ -> []
+        Matching offers -> map (swDatabase . ofWords) (NE.toList offers)
 
     refsOf :: Choice -> Either [ProcessRef] (NonEmpty ProcessRef)
     refsOf = \case
@@ -1096,6 +1088,34 @@ otherGesturesSpec = describe "another edit of the database" $ do
 
     drawnBy :: UUID -> [Exchange] -> [Double]
     drawnBy flow lines' = [exchangeAmount line | line <- lines', exchangeFlowId line == flow]
+
+-- | The suppliers that answer to nothing, and why.
+missingIn :: Filled -> M.Map SupplierKey Blocking
+missingIn = M.map miWhy . fiMissingSuppliers
+
+without :: ProcessRef -> SimpleDatabase
+without gone = background{sdbActivities = M.delete (productKey gone) (sdbActivities background)}
+
+-- The background and the treatment of a waste, this being the unit it takes it in.
+treating :: Text -> SimpleDatabase
+treating unit =
+    background
+        { sdbActivities = M.insert (productKey sludgeRef) treatment (sdbActivities background)
+        , sdbTechFlows = M.insert (prProduct sludgeRef) (productFlowOf sludgeRef "sludge" (unitIdOf "kg")) (sdbTechFlows background)
+        }
+  where
+    treatment :: Activity
+    treatment = (mkActivity "sludge treatment" [productLine ReferenceInput sludgeRef (Quantity 1 (unitIdOf unit) Nothing)]){activityLocation = "IN", activityUnit = unit}
+
+    sludgeRef :: ProcessRef
+    sludgeRef = ProcessRef (mkUUID 301) (mkUUID 302)
+
+-- The model as it is sent, its farm handing a waste to that treatment.
+discarding :: M.Map FileName Text
+discarding =
+    M.insert "common.csv" "lorry,lpg_heat,n2o,sludge\nlorry,lpg_heat,n2o,sludge\n" $
+        M.adjust (<> "\n[[wastes]]\nline     = \"sludge\"\nsupplier = \"common.sludge\"\namount   = \"0.1\"\nunit     = \"kg\"\n") "farm.toml" $
+            M.adjust (<> "sludge,background,sludge treatment,IN,sludge,kg,,,\n") "suppliers.csv" sentFiles
 
 modelHome :: IO FilePath
 modelHome = (</> "model") <$> getDatabaseUploadsDir
