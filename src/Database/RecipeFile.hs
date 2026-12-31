@@ -20,6 +20,8 @@ It does not import "Types", which holds the database and so the files read here.
 module Database.RecipeFile (
     -- * Names
     FileName (..),
+    FileKind (..),
+    fileKind,
     RecipeName (..),
     TableName (..),
     ColumnName (..),

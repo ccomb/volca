@@ -14,14 +14,15 @@ import Data.Map.Strict (Map)
 import Data.OpenApi (ToSchema (..), fromAesonOptions, genericDeclareNamedSchema)
 import Data.Text (Text)
 import Data.UUID (UUID)
+import Database.RecipeSaid (FileSent)
 import GHC.Generics (Generic)
 
 {- | Files of a process model to write, by name: a text replaces the file of that
-name, null removes it, and the others stay as they are. No file at all makes the
+name, an object makes it say that and leaves the rest of its text, null removes it, and the others stay as they are. No file at all makes the
 processes that nothing blocks any more.
 -}
 data RecipesWriteRequest = RecipesWriteRequest
-    { rwqFiles :: Map Text (Maybe Text)
+    { rwqFiles :: Map Text (Maybe FileSent)
     , rwqTakeOver :: Maybe [Text]
     -- ^ The identifiers of processes written by hand that a variant is to make from now on; each keeps its identifier and what buys it
     , rwqKeep :: Maybe [Text]
@@ -40,7 +41,7 @@ instance FromJSON RecipesWriteRequest where
 
 -- | Files of a process model to try, as a write would send them, and the method collection to score with.
 data RecipesTryRequest = RecipesTryRequest
-    { rtqFiles :: Map Text (Maybe Text)
+    { rtqFiles :: Map Text (Maybe FileSent)
     , rtqTakeOver :: Maybe [Text]
     , rtqKeep :: Maybe [Text]
     , rtqCollection :: Text

@@ -2509,7 +2509,7 @@ answers 403 to every request reading it. Each entry is
 email domain. Empty when nothing is asked, and against an engine older
 than wire revision 78.
 
-##### `Client.try_recipes(files: Mapping[str, str | None], collection: str, *, take_over: Sequence[str] = (), keep: Sequence[str] = (), db_name: str | None = None) -> dict`
+##### `Client.try_recipes(files: Mapping[str, str | Mapping[str, Any] | None], collection: str, *, take_over: Sequence[str] = (), keep: Sequence[str] = (), db_name: str | None = None) -> dict`
 
 What a write of these files would change, scored and not written::
 
@@ -2655,7 +2655,7 @@ Client-level state with the original; only ``db`` is overridden.
 New fields added to `Client.__init__` propagate automatically
 (no manual mirror to keep in sync).
 
-##### `Client.write_recipes(files: Mapping[str, str | None], *, take_over: Sequence[str] = (), keep: Sequence[str] = (), note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+##### `Client.write_recipes(files: Mapping[str, str | Mapping[str, Any] | None], *, take_over: Sequence[str] = (), keep: Sequence[str] = (), note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
 
 Write files of the process model of the database, by name, and
 compute its processes again::
@@ -2666,6 +2666,13 @@ compute its processes again::
 A file sent replaces the one of its name, ``None`` removes it, and a
 file not named stays. All or nothing: a refusal lists every fault, by
 file and row.
+
+A file can also be given as all that it is to say (wire revision 170):
+``{"columns": [...], "rows": [[...]]}`` for a table, its cells as
+text, and the keys and values of a recipe. What says the same keeps
+its writing and its comments::
+
+    client.write_recipes({"bakery.csv": {"columns": ["bakery", "power"], "rows": [["north", "900"]]}})
 
 A row that lacks a value is no failure: its process is not made, and
 ``blocked`` says what is missing. The other keys: ``made`` and

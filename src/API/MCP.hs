@@ -56,6 +56,7 @@ import Database.Line (isUsableAmount)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
 import Database.RecipeFile (FileName (..))
+import Database.RecipeSaid (FileSent)
 import Database.RecipeWrite (RecipesAsked (..))
 import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveScenario)
 import qualified Impact
@@ -3417,7 +3418,7 @@ callTryRecipes dbManager mHosting rid args = runTool rid $ do
     return $ toolSuccessJson rid (if brief then briefTrial told else toJSON told)
 
 -- | The files of a process model a tool was given.
-filesOf :: KeyMap Value -> Either Text (M.Map Text (Maybe Text))
+filesOf :: KeyMap Value -> Either Text (M.Map Text (Maybe FileSent))
 filesOf args = maybe (Left "Missing required parameter: files") (first (("Invalid files: " <>) . T.pack) . parseEither parseJSON) (KM.lookup "files" args)
 
 {- | The files are left out of the answer: the assistant has just sent them, and
