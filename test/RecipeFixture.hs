@@ -7,6 +7,7 @@ module RecipeFixture (
     sentFiles,
     chainFiles,
     changed,
+    excepting,
     compostRef,
     ureaRef,
     gridInRef,
@@ -466,6 +467,10 @@ changed :: FileName -> Text -> Text -> M.Map FileName Text -> M.Map FileName Tex
 changed file old new files = case M.lookup file files of
     Just text | old `T.isInfixOf` text -> M.insert file (T.replace old new text) files
     _ -> error (show file <> " does not hold " <> show old)
+
+-- | The files with one exception more in this recipe: a variant, what it is made to, and why.
+excepting :: FileName -> Text -> [Text] -> M.Map FileName Text -> M.Map FileName Text
+excepting file variant said = M.adjust (<> T.unlines (["", "[[exceptions]]", "variant = \"" <> variant <> "\""] <> said <> ["reason = \"Told by the mill\""])) file
 
 -- | The same keys, whatever their order, and amounts within a relative 1e-9 of the ones expected.
 shouldBeNear :: (Ord key, Show key) => [(key, Double)] -> [(key, Double)] -> Expectation

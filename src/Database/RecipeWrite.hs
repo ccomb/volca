@@ -47,7 +47,7 @@ import Database.Block (askedFor, heldRows, listed, listedWith, processName, prod
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), changesFrom, identityWords, withAdopted, withChanges)
-import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
+import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Twice (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
 import Database.RecipeFile
 import qualified Search.BM25 as BM25
 import Search.Fuzzy (expandTokensGrouped)
@@ -266,7 +266,7 @@ weigh given files = do
 weighing :: WriteContext -> Filled -> Weighed
 weighing given filled =
     Weighed
-        { weRefusals = judge book <> confused <> undone <> stillBought
+        { weRefusals = judge book <> map takenTwice (gnTwice generated) <> confused <> undone <> stillBought
         , wePlan =
             RecipePlan
                 { plWritten = if M.null filesChanged && M.null madeChanged then Nothing else Just RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeChanged}
@@ -282,7 +282,7 @@ weighing given filled =
                         , rtElsewhere = fiElsewhere filled
                         , rtSeveral = fiSeveral filled
                         , rtChanged = fiChanged filled
-                        , rtWarnings = fiWarnings filled <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems notFoundWhy, why `M.notMember` blocked]
+                        , rtWarnings = fiWarnings filled <> uncheckedExceptions book <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems notFoundWhy, why `M.notMember` blocked]
                         }
                 }
         }
@@ -397,6 +397,22 @@ weighing given filled =
             , let ref = ProcessRef supplier (exchangeFlowId line)
             , ref `S.member` S.fromList (M.elems removed)
             ]
+
+takenTwice :: Twice -> Text
+takenTwice one = saidAt recipe ("exception " <> row <> ", " <> new) ("the line " <> held <> " already takes what it adds: correct that line")
+  where
+    Variant recipe (RowKey row) = twVariant one
+    LineName new = twAdded one
+    LineName held = twLine one
+
+-- | The recipes whose checks do not see what an exception does to a line.
+uncheckedExceptions :: RecipeBook -> [Text]
+uncheckedExceptions book =
+    [ saidAt name "checks" ("they read the tables, and do not see the exceptions made to the lines of " <> listed (nubOrd (toList variants)))
+    | (name, recipe) <- M.toAscList (shRecipes (bookSheets book))
+    , not (null (rcChecks recipe))
+    , Just variants <- [NE.nonEmpty [row | Exception{exVariant = RowKey row, exForm = form} <- rcExceptions recipe, not (isAccepted form)]]
+    ]
 
 -- | What the texts of a variant name: its process, and the flow of what it makes.
 data Named = Named

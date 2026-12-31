@@ -50,7 +50,13 @@ module Database.RecipeFile (
     LineTarget (..),
     Taken (..),
     Provider (..),
+    NamedRow (..),
     Check (..),
+    Exception (..),
+    ExceptionForm (..),
+    linesFor,
+    acceptedFor,
+    isAccepted,
     EntryTemplate (..),
     Template,
     fillTemplate,
@@ -89,6 +95,7 @@ module Database.RecipeFile (
     cellReasonText,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..))
 import Control.Monad (unless, (>=>))
 import Data.Aeson (FromJSON (..), FromJSONKey, ToJSON (..), ToJSONKey)
@@ -103,7 +110,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.OpenApi (ToSchema (..))
 import Data.Proxy (Proxy (..))
 import Data.Set (Set)
@@ -524,6 +531,7 @@ data Recipe = Recipe
     , rcComputed :: !(Map Text (FormulaOf RecipeLeaf))
     , rcLines :: ![RecipeLine]
     , rcChecks :: ![Check]
+    , rcExceptions :: ![Exception]
     }
     deriving (Eq, Show)
 
@@ -554,8 +562,12 @@ data RecipeLine = RecipeLine
 
 data LineTarget
     = Buys !Taken !Provider
-    | Emits !CellRef
-    | Draws !CellRef
+    | Emits !(NamedRow FlowKey)
+    | Draws !(NamedRow FlowKey)
+    deriving (Eq, Show)
+
+-- | How a row of the suppliers or of the flows is named: by a cell in a recipe, by its key in an exception.
+data NamedRow key = InCell !CellRef | ByKey !key
     deriving (Eq, Show)
 
 -- | What is bought, or a waste handed to its treatment.
@@ -563,8 +575,7 @@ data Taken = AsInput | AsWaste
     deriving (Eq, Ord, Show)
 
 data Provider
-    = -- | The supplier a cell names.
-      FromCell !CellRef
+    = FromSupplier !(NamedRow SupplierKey)
     | -- | A process of this model: of the same variant, or of the one a column names.
       FromRecipe !RecipeName !(Maybe ColumnName)
     deriving (Eq, Show)
@@ -576,6 +587,46 @@ data Check = Check
     , ckWithin :: !Double
     }
     deriving (Eq, Show)
+
+-- | Where one variant departs from its recipe, and why.
+data Exception = Exception
+    { exVariant :: !RowKey
+    , exForm :: !ExceptionForm
+    , exReason :: !CellReason
+    }
+    deriving (Eq, Show)
+
+data ExceptionForm
+    = -- | The line of this name, as it is for the variant.
+      Replaces !RecipeLine
+    | Removes !LineName
+    | Adds !RecipeLine
+    | -- | The check of this key, and the value admitted for its left side.
+      Accepts !Text !Double
+    deriving (Eq, Show)
+
+-- | The lines of a recipe for one variant, each with the exception that made it.
+linesFor :: Recipe -> RowKey -> [(RecipeLine, Maybe Exception)]
+linesFor recipe variant = concatMap kept (rcLines recipe) <> [(line, Just one) | one@Exception{exForm = Adds line} <- own]
+  where
+    own :: [Exception]
+    own = filter ((== variant) . exVariant) (rcExceptions recipe)
+
+    kept :: RecipeLine -> [(RecipeLine, Maybe Exception)]
+    kept line = fromMaybe [(line, Nothing)] (listToMaybe (mapMaybe (excepted (rlName line)) own))
+
+    excepted :: LineName -> Exception -> Maybe [(RecipeLine, Maybe Exception)]
+    excepted name one = case exForm one of
+        Replaces line | rlName line == name -> Just [(line, Just one)]
+        Removes line | line == name -> Just []
+        Replaces _ -> Nothing
+        Removes _ -> Nothing
+        Adds _ -> Nothing
+        Accepts _ _ -> Nothing
+
+-- | The value admitted for a check of this key, for one variant.
+acceptedFor :: Recipe -> RowKey -> Text -> Maybe Double
+acceptedFor recipe variant key = listToMaybe [value | Exception{exVariant = row, exForm = Accepts check value} <- rcExceptions recipe, row == variant, check == key]
 
 -- | A part of a TOML file, with how what is wrong in it is said.
 data Part = Part
@@ -610,6 +661,14 @@ numberValue = \case
     TOML.Integer n -> Right (fromInteger n)
     TOML.Float x | not (isNaN x || isInfinite x) -> Right x
     _ -> Left " is not a number"
+
+trueValue :: Reader ()
+trueValue = \case
+    TOML.Boolean True -> Right ()
+    _ -> Left " is not true"
+
+reasonValue :: Reader CellReason
+reasonValue = textValue >=> maybe (Left " is empty") Right . cellReason
 
 tableValue :: Reader TOML.Table
 tableValue = \case
@@ -659,9 +718,9 @@ checkedRecipe name text = case TOML.decode text of
     Right values -> recipeOf name (Part (inFile (recipeFile name)) values)
 
 recipeOf :: RecipeName -> Part -> Checked Recipe
-recipeOf name part
-    | M.member "exceptions" (ptValues part) = failure (ptSays part "exceptions are not read yet")
-    | otherwise = onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks"] <> map kindName entryKinds <> map lkArray lineKinds) part *> (recipe `andThen` distinct)
+recipeOf name part =
+    onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks", "exceptions"] <> map kindName entryKinds <> map lkArray lineKinds) part
+        *> (recipe `andThen` distinct `andThen` excepted)
   where
     file = recipeFile name
 
@@ -676,14 +735,24 @@ recipeOf name part
             <*> (fold <$> optional (listValue templateValue) "description" part)
             <*> (concat <$> traverse entriesOf entryKinds)
             <*> computed
-            <*> (concat <$> traverse (\kind -> partsOf "line" (lkArray kind) (lineOf kind)) lineKinds)
-            <*> partsOf "check" "checks" checkOf
+            <*> (concat <$> traverse (\kind -> partsOf (calledBy "line") (lkArray kind) (lineOf kind)) lineKinds)
+            <*> partsOf (calledBy "check") "checks" checkOf
+            <*> pure []
 
     distinct :: Recipe -> Checked Recipe
     distinct made = refusing (named "lines" [line | LineName line <- map rlName (rcLines made)] <> named "checks" (map ckKey (rcChecks made))) made
 
     named :: Text -> [Text] -> [Problem]
     named what names = [inFile file ("two " <> what <> " are named " <> twice) | twice <- repeated names]
+
+    -- Read once the lines are, since an exception says only what it changes of one.
+    excepted :: Recipe -> Checked Recipe
+    excepted made =
+        partsOf exceptionPlace "exceptions" (exceptionOf made) `andThen` \found ->
+            refusing [inFile file ("two exceptions are made for " <> variant <> " to the " <> what) | (RowKey variant, what) <- repeated [(exVariant one, changes (exForm one)) | one <- found]] made{rcExceptions = found}
+
+    changes :: ExceptionForm -> Text
+    changes made = (if isAccepted made then "check " else "line ") <> exceptionSubject made
 
     productOf :: Part -> Checked RecipeProduct
     productOf made =
@@ -707,13 +776,22 @@ recipeOf name part
                 *> M.traverseWithKey (\value -> valueOf formulaValue value part) (fold values)
 
     -- The tables of an array, each said by its name once it has one.
-    partsOf :: Text -> Text -> (Part -> Checked a) -> Checked [a]
-    partsOf naming key reading =
+    partsOf :: (TOML.Table -> Maybe Text) -> Text -> (Part -> Checked a) -> Checked [a]
+    partsOf called key reading =
         optional (listValue tableValue) key part `andThen` \values ->
             sequenceA
-                [ reading (Part (inFileAt file (either (const (key <> " " <> T.pack (show n))) ((naming <> " ") <>) (maybe (Left "") textValue (M.lookup naming table)))) table)
+                [ reading (Part (inFileAt file (fromMaybe (key <> " " <> T.pack (show n)) (called table))) table)
                 | (n, table) <- zip [1 :: Int ..] (fold values)
                 ]
+
+    calledBy :: Text -> TOML.Table -> Maybe Text
+    calledBy naming = fmap ((naming <> " ") <>) . textIn naming
+
+    exceptionPlace :: TOML.Table -> Maybe Text
+    exceptionPlace table = (\variant -> "exception " <> variant <> foldMap (", " <>) (textIn "line" table <|> textIn "check" table)) <$> textIn "variant" table
+
+    textIn :: Text -> TOML.Table -> Maybe Text
+    textIn key = M.lookup key >=> either (const Nothing) Just . textValue
 
 -- | The lists a process can state of itself.
 entryKinds :: [EntryKind]
@@ -727,20 +805,101 @@ checkOf part =
     within :: Double -> Checked Double
     within x = refusing [ptSays part "within is below 0" | x < 0] x
 
+-- | One exception to a recipe whose lines and checks are read.
+exceptionOf :: Recipe -> Part -> Checked Exception
+exceptionOf recipe part =
+    onlyKeys (["variant", "line", "check", "reason"] <> map fst forms) part
+        *> (Exception <$> (RowKey <$> needed textValue "variant" part) <*> form <*> needed reasonValue "reason" part)
+  where
+    form :: Checked ExceptionForm
+    form = case filter (has . fst) forms of
+        _ | has "line" && has "check" -> refuse "names both a line and a check"
+        [] -> refuse "says neither replace, remove, add nor accept"
+        [(_, reading)] -> reading
+        several -> refuse ("says " <> T.intercalate " and " (map fst several) <> ": an exception does one thing")
+
+    forms :: [(Text, Checked ExceptionForm)]
+    forms =
+        [ ("replace", (,) <$> existing <*> needed tableValue "replace" part `andThen` \(line, said) -> Replaces <$> replaced line (inside said))
+        , ("remove", Removes . rlName <$> existing <* needed trueValue "remove" part)
+        , ("add", (,) <$> new <*> needed tableValue "add" part `andThen` \(name, said) -> Adds <$> added name (inside said))
+        , ("accept", Accepts <$> check <*> needed numberValue "accept" part)
+        ]
+
+    inside :: TOML.Table -> Part
+    inside values = part{ptValues = values}
+
+    named :: Checked LineName
+    named = LineName <$> needed textValue "line" part
+
+    existing :: Checked RecipeLine
+    existing =
+        named `andThen` \name -> case find ((== name) . rlName) (rcLines recipe) of
+            Nothing -> refuse ("no line is named " <> lineText name)
+            Just line -> maybe (pure line) (\list -> refuse ("this line is repeated over " <> csvName list <> ": say the difference in its rows")) (rlForEach line)
+
+    new :: Checked LineName
+    new = named `andThen` \name -> refusing [ptSays part "the recipe has a line of this name" | name `elem` map rlName (rcLines recipe)] name
+
+    check :: Checked Text
+    check = needed textValue "check" part `andThen` \key -> refusing [ptSays part ("no check is named " <> key) | key `notElem` map ckKey (rcChecks recipe)] key
+
+    has :: Text -> Bool
+    has key = M.member key (ptValues part)
+
+    refuse :: Text -> Checked a
+    refuse = failure . ptSays part
+
+-- | A line once what an exception says of it stands in place of what the recipe says.
+replaced :: RecipeLine -> Part -> Checked RecipeLine
+replaced line part =
+    onlyKeys ["supplier", "flow", "amount", "unit"] part
+        *> refusing [ptSays part "replace says nothing: give supplier, flow, amount or unit" | M.null (ptValues part)] ()
+        *> ((\target amount unit -> line{rlTarget = target, rlAmount = fromMaybe (rlAmount line) amount, rlUnit = fromMaybe (rlUnit line) unit}) <$> target' <*> optional formulaValue "amount" part <*> optional textValue "unit" part)
+  where
+    target' :: Checked LineTarget
+    target' = case rlTarget line of
+        Buys taken provider -> refusing [ptSays part "this line takes a supplier, not a flow" | has "flow"] () *> (Buys taken . maybe provider (FromSupplier . ByKey . SupplierKey) <$> optional textValue "supplier" part)
+        Emits flow -> Emits <$> anotherFlow flow
+        Draws flow -> Draws <$> anotherFlow flow
+
+    anotherFlow :: NamedRow FlowKey -> Checked (NamedRow FlowKey)
+    anotherFlow flow = refusing [ptSays part "this line takes a flow, not a supplier" | has "supplier"] () *> (maybe flow (ByKey . FlowKey) <$> optional textValue "flow" part)
+
+    has :: Text -> Bool
+    has key = M.member key (ptValues part)
+
+-- | A line that one variant has and its recipe does not.
+added :: LineName -> Part -> Checked RecipeLine
+added name part =
+    needed textValue "kind" part `andThen` \kind -> case find ((== kind) . lkOne) lineKinds of
+        Nothing -> failure (ptSays part ("kind is " <> kind <> ": write input, waste, emission or resource"))
+        Just found ->
+            let (key, target) = lkByKey found
+             in onlyKeys ["kind", key, "amount", "unit"] part
+                    *> ((\reached amount unit -> RecipeLine{rlName = name, rlForEach = Nothing, rlTarget = reached, rlAmount = amount, rlUnit = unit}) . target <$> needed textValue key part <*> needed formulaValue "amount" part <*> needed textValue "unit" part)
+
 -- | A kind of line: the array that holds it, the keys it alone has, and what they say it reaches.
 data LineKind = LineKind
     { lkArray :: !Text
+    , lkOne :: !Text
+    -- ^ What an exception calls one line of it.
     , lkKeys :: ![Text]
     , lkTarget :: Part -> Checked LineTarget
+    , lkByKey :: !(Text, Text -> LineTarget)
+    -- ^ What an exception names it by, and what the line then reaches.
     }
 
 lineKinds :: [LineKind]
 lineKinds =
-    [ LineKind "inputs" ["supplier", "recipe", "variant"] (fmap (Buys AsInput) . providerOf)
-    , LineKind "wastes" ["supplier", "recipe", "variant"] (fmap (Buys AsWaste) . providerOf)
-    , LineKind "emissions" ["flow"] (fmap Emits . needed cellValue "flow")
-    , LineKind "resources" ["flow"] (fmap Draws . needed cellValue "flow")
+    [ LineKind "inputs" "input" ["supplier", "recipe", "variant"] (fmap (Buys AsInput) . providerOf) ("supplier", bought AsInput)
+    , LineKind "wastes" "waste" ["supplier", "recipe", "variant"] (fmap (Buys AsWaste) . providerOf) ("supplier", bought AsWaste)
+    , LineKind "emissions" "emission" ["flow"] (fmap (Emits . InCell) . needed cellValue "flow") ("flow", Emits . ByKey . FlowKey)
+    , LineKind "resources" "resource" ["flow"] (fmap (Draws . InCell) . needed cellValue "flow") ("flow", Draws . ByKey . FlowKey)
     ]
+  where
+    bought :: Taken -> Text -> LineTarget
+    bought taken = Buys taken . FromSupplier . ByKey . SupplierKey
 
 lineOf :: LineKind -> Part -> Checked RecipeLine
 lineOf kind part =
@@ -759,7 +918,7 @@ providerOf part = case (has "supplier", has "recipe") of
     (False, False) -> refuse "names neither a supplier nor a recipe"
     (True, False)
         | has "variant" -> refuse "names a variant without its recipe"
-        | otherwise -> FromCell <$> needed cellValue "supplier" part
+        | otherwise -> FromSupplier . InCell <$> needed cellValue "supplier" part
     (False, True) -> FromRecipe . RecipeName <$> needed textValue "recipe" part <*> (fmap ColumnName <$> optional textValue "variant" part)
   where
     has :: Text -> Bool
@@ -931,7 +1090,7 @@ only a write asks for it, never a rebuild nor a replay: a rule added here cannot
 stop a database that exists.
 -}
 judge :: RecipeBook -> [Text]
-judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" (S.map supplierText (M.keysSet (suppliersTaken sheets))) suppliers <> unused "flows.csv" (S.fromList (concatMap (keysNamed sheets) (filter ((== AsFlow) . rdUse) (S.toList readings)))) flows <> likeFunctions))
+judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" (S.map supplierText (M.keysSet (suppliersTaken sheets))) suppliers <> unused "flows.csv" (S.fromList (concatMap (keysNamed sheets) (filter ((== AsFlow) . rdUse) (S.toList readings)) <> [key | target <- exceptionTargets sheets, FlowKey key <- foldMap pure (flowByKey target)])) flows <> likeFunctions))
   where
     sheets :: Sheets
     sheets = bkSheets book
@@ -976,9 +1135,48 @@ judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (sh
     functions :: [Text]
     functions = "total" : functionNames
 
--- | How the lines take each supplier that a cell names: one only handed wastes supplies nothing.
+-- | How the lines take each supplier that a cell or an exception names: one only handed wastes supplies nothing.
 suppliersTaken :: Sheets -> Map SupplierKey (Set Taken)
-suppliersTaken sheets = M.fromListWith S.union [(SupplierKey key, S.singleton taken) | one@(Reading _ _ (AsSupplier taken)) <- nubOrd (svReadings (survey sheets)), key <- keysNamed sheets one]
+suppliersTaken sheets =
+    M.fromListWith S.union $
+        [(SupplierKey key, S.singleton taken) | one@(Reading _ _ (AsSupplier taken)) <- nubOrd (svReadings (survey sheets)), key <- keysNamed sheets one]
+            <> [(key, S.singleton taken) | Buys taken (FromSupplier (ByKey key)) <- exceptionTargets sheets]
+
+-- | What the lines reach that an exception replaced or added.
+exceptionTargets :: Sheets -> [LineTarget]
+exceptionTargets sheets = [rlTarget line | recipe <- M.elems (shRecipes sheets), line <- mapMaybe (lineMade . exForm) (rcExceptions recipe)]
+
+-- | The name of the line or of the check an exception is made to.
+exceptionSubject :: ExceptionForm -> Text
+exceptionSubject = \case
+    Replaces line -> lineText (rlName line)
+    Removes line -> lineText line
+    Adds line -> lineText (rlName line)
+    Accepts check _ -> check
+
+-- | Whether an exception is made to a check, and not to a line.
+isAccepted :: ExceptionForm -> Bool
+isAccepted = \case
+    Accepts _ _ -> True
+    Replaces _ -> False
+    Removes _ -> False
+    Adds _ -> False
+
+-- | The line an exception gives its variant, when it gives one.
+lineMade :: ExceptionForm -> Maybe RecipeLine
+lineMade = \case
+    Replaces line -> Just line
+    Adds line -> Just line
+    Removes _ -> Nothing
+    Accepts _ _ -> Nothing
+
+flowByKey :: LineTarget -> Maybe FlowKey
+flowByKey = \case
+    Emits (ByKey key) -> Just key
+    Draws (ByKey key) -> Just key
+    Emits (InCell _) -> Nothing
+    Draws (InCell _) -> Nothing
+    Buys _ _ -> Nothing
 
 -- | What the cells of a column name, those that say why they name nothing aside.
 keysNamed :: Sheets -> Reading -> [Text]
@@ -1167,7 +1365,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
     Nothing -> wrong (inFile file (noTable variants))
     Just table
         | tbShape table /= Keyed -> wrong (inFile file (noColumn variants own <> ", which names each variant"))
-        | otherwise -> texts <> computed <> foldMap line (rcLines recipe) <> foldMap check (rcChecks recipe)
+        | otherwise -> texts <> computed <> foldMap line (rcLines recipe) <> foldMap check (rcChecks recipe) <> foldMap (exception (rowNames (Just table))) (rcExceptions recipe)
   where
     file = recipeFile name
     tables = shTables sheets
@@ -1200,27 +1398,45 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
     check :: Check -> Survey
     check one = foldMap (formulaOver (inFileAt file ("check " <> ckKey one)) [variants]) [ckLeft one, ckRight one]
 
+    exception :: Set RowKey -> Exception -> Survey
+    exception rows one =
+        foldMap wrong [says (csvName variants <> " has no row " <> rowText (exVariant one)) | exVariant one `S.notMember` rows]
+            <> foldMap (lineSaid says) (lineMade (exForm one))
+      where
+        says :: Text -> Problem
+        says = inFileAt file ("exception " <> rowText (exVariant one) <> ", " <> exceptionSubject (exForm one))
+
     line :: RecipeLine -> Survey
-    line one = case rlForEach one of
+    line one = lineSaid (inFileAt file ("line " <> lineText (rlName one))) one
+
+    lineSaid :: (Text -> Problem) -> RecipeLine -> Survey
+    lineSaid says one = case rlForEach one of
         Nothing -> over [variants]
         Just list -> entering says [variants] list over
       where
-        says = inFileAt file ("line " <> lineText (rlName one))
-
         over :: [TableName] -> Survey
         over atHand = formulaOver says atHand (rlAmount one) <> target says atHand (rlTarget one)
 
     target :: (Text -> Problem) -> [TableName] -> LineTarget -> Survey
     target says atHand = \case
-        Emits ref -> named says atHand AsFlow ref
-        Draws ref -> named says atHand AsFlow ref
-        Buys taken (FromCell ref) -> named says atHand (AsSupplier taken) ref
+        Emits flow -> flowNamed flow
+        Draws flow -> flowNamed flow
+        Buys taken (FromSupplier (InCell ref)) -> named says atHand (AsSupplier taken) ref
+        Buys _ (FromSupplier (ByKey key@(SupplierKey called))) -> held (M.member key (shSuppliers sheets)) ("supplier is " <> called <> ", which suppliers.csv does not hold")
         Buys _ (FromRecipe bought column) -> case (M.lookup bought (shRecipes sheets), column) of
             (Nothing, _) -> wrong (says (noRecipe bought))
             (Just _, Just (ColumnName which)) -> named says atHand (AsVariantOf bought) (OwnColumn which)
             (Just other, Nothing)
                 | rcVariants other == variants -> mempty
                 | RecipeName boughtName <- bought -> wrong (says ("the variants of " <> boughtName <> " are in " <> csvName (rcVariants other) <> ": name in variant the column that says which one"))
+      where
+        flowNamed :: NamedRow FlowKey -> Survey
+        flowNamed = \case
+            InCell ref -> named says atHand AsFlow ref
+            ByKey key@(FlowKey called) -> held (M.member key (shFlows sheets)) ("flow is " <> called <> ", which flows.csv does not hold")
+
+        held :: Bool -> Text -> Survey
+        held there why = if there then mempty else wrong (says why)
 
     -- A cell that names something, which a computed value cannot do.
     named :: (Text -> Problem) -> [TableName] -> Use -> CellRef -> Survey
