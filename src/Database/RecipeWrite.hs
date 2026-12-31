@@ -18,6 +18,9 @@ module Database.RecipeWrite (
     Changed (..),
     fillBook,
     nothingMoves,
+    ByHand (..),
+    writtenByHand,
+    lostBetween,
     RecipesAsked (..),
     filesAlone,
     RecipePlan (..),
@@ -242,29 +245,38 @@ nothingMoves = Moving{mvTaken = M.empty, mvKept = M.empty}
 
 -- | Every identifier that names no process of the side it is said to be on is refused at once.
 movingIn :: Database -> RecipesAsked -> Checked Moving
-movingIn db asked = Moving <$> (M.fromList <$> traverse taken (nubOrd (raTakeOver asked))) <*> (M.fromList <$> traverse kept (nubOrd (raKeep asked)))
+movingIn db asked = Moving <$> (M.fromList . map (\one -> (bhProcess one, bhActivity one)) <$> traverse (writtenByHand db) (nubOrd (raTakeOver asked))) <*> (M.fromList <$> traverse kept (nubOrd (raKeep asked)))
   where
-    taken :: Text -> Checked (ProcessRef, Activity)
-    taken named = case resolveRow db named of
-        Nothing -> refused "take over" named "this database holds no such process"
-        Just (MadeRow made) -> refused "take over" named (askedFor (mbVariant made) <> " makes it already")
-        Just (WrittenRow (WholeRow _ _)) -> refused "take over" named "a process of several products is not made by a model"
-        Just (WrittenRow (ProcessRow ref act))
-            | prActivity ref `M.member` dbBlocks db -> refused "take over" named "a process of several products is not made by a model"
-            | not (writtenHere ref act) -> refused "take over" named "it was read from the files of this database, and only a process written here can be taken over"
-            | otherwise -> pure (ref, act)
-
     kept :: Text -> Checked (ProcessRef, Keeping)
     kept named = case resolveRow db named of
-        Nothing -> refused "keep" named "this database holds no such process"
-        Just (WrittenRow _) -> refused "keep" named "no variant of the model makes it: it is there already as it was written"
+        Nothing -> refusedTo "keep" named "this database holds no such process"
+        Just (WrittenRow _) -> refusedTo "keep" named "no variant of the model makes it: it is there already as it was written"
         Just (MadeRow made) -> case M.lookup (mbVariant made) (described (rsBook (dbRecipes db))) of
-            Just (Right texts) -> either (refused "keep" named) (\process -> pure (mbProcess made, Keeping (mbActivity made) process)) (keptProcess (dsTexts texts) (mbActivity made))
-            Just (Left (why :| _)) -> refused "keep" named (blockingText why)
-            Nothing -> refused "keep" named "the model does not describe it any more"
+            Just (Right texts) -> either (refusedTo "keep" named) (\process -> pure (mbProcess made, Keeping (mbActivity made) process)) (keptProcess (dsTexts texts) (mbActivity made))
+            Just (Left (why :| _)) -> refusedTo "keep" named (blockingText why)
+            Nothing -> refusedTo "keep" named "the model does not describe it any more"
 
-    refused :: Text -> Text -> Text -> Checked a
-    refused list named why = failure (list <> " " <> named <> ": " <> why)
+-- | A process of this database that its author wrote here, for a variant to make from now on.
+data ByHand = ByHand
+    { bhProcess :: !ProcessRef
+    , bhActivity :: !Activity
+    }
+
+writtenByHand :: Database -> Text -> Checked ByHand
+writtenByHand db named = case resolveRow db named of
+    Nothing -> refused "this database holds no such process"
+    Just (MadeRow made) -> refused (askedFor (mbVariant made) <> " makes it already")
+    Just (WrittenRow (WholeRow _ _)) -> refused "a process of several products is not made by a model"
+    Just (WrittenRow (ProcessRow ref act))
+        | prActivity ref `M.member` dbBlocks db -> refused "a process of several products is not made by a model"
+        | not (writtenHere ref act) -> refused "it was read from the files of this database, and only a process written here can be taken over"
+        | otherwise -> pure (ByHand ref act)
+  where
+    refused :: Text -> Checked a
+    refused = refusedTo "take over" named
+
+refusedTo :: Text -> Text -> Text -> Checked a
+refusedTo what named why = failure (what <> " " <> named <> ": " <> why)
 
 -- | What a write puts in the database, 'Nothing' when it changes nothing, and what the person is told.
 data RecipePlan = RecipePlan

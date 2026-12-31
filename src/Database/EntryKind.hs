@@ -19,7 +19,7 @@ import Data.Text (Text)
 
 -- | Which list of a process an entry belongs to.
 data EntryKind = Documentation | Classification | Dates | Editions | QualityRatings
-    deriving (Eq, Show, Enum, Bounded)
+    deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | The word a journal and an answer name the kind by.
 kindName :: EntryKind -> Text

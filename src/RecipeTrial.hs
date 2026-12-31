@@ -1,7 +1,6 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : RecipeTrial
@@ -33,7 +32,7 @@ import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (first)
-import Data.Foldable (asum, toList)
+import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import Data.List (sortOn)
@@ -41,7 +40,7 @@ import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -57,15 +56,16 @@ import Database.Edit (WriteRefusal (..), reachable, refusalMessage, stillRequire
 import Database.Journal (applyOp, recipesOp)
 import Database.Manager
 import Database.Recipe (Blocking (..))
-import Database.RecipeFile (DatabaseName (..), SupplierHome (..), Variant)
+import Database.RecipeFile (Variant)
 import Database.RecipeWrite (RecipesAsked, RecipesReport, Stopped (..), Tried (..), boughtByHand, tryRecipes)
+import Database.Takes (LineTaken (..), Takes, takenIn)
 import EcoSpold.Common (acrossCapabilities)
 import Impact (PartScore (..), ProcessParts (..), checkSolution, newFlatWeights, processContributionsWith, scoreSolution, splitProcessParts, withheldDatabases)
 import Method.Types (Method (..))
 import Service (convertActivityForAPI)
 import SharedSolver (computeInventoryMatrixWithDepsCached)
 import Types
-import UnitConversion (UnitConfig, convertUnit)
+import UnitConversion (UnitConfig)
 
 -- | The files a write would send, and what to score the processes they change with.
 data TrialAsked = TrialAsked
@@ -233,48 +233,15 @@ data Written = Written
     , wnTakes :: !(Map Takes Double)
     }
 
-data Takes = Takes
-    { tkFlow, tkUnit :: !UUID
-    , tkSupplier :: !(Maybe UUID)
-    , tkHome :: !(Maybe SupplierHome)
-    -- ^ Where that supplier is, for two releases can give a process one identifier. 'Nothing' for a line that finds it nowhere.
-    , tkIn :: !Bool
-    }
-    deriving (Eq, Ord)
-
-{- | These processes as a database holds them. Each amount is in the unit its flow
-is counted in, and the lines that take one thing are added up: a person who
-writes 500 g states the 0.5 kg a model computes.
--}
+-- | These processes as a database holds them, the lines that take one thing added up.
 writtenIn :: UnitConfig -> Set ProcessRef -> Database -> Map ProcessRef Written
 writtenIn units refs db = M.fromList [(ref, written ref act) | ref <- S.toList refs, Just act <- [getActivity db =<< processOf db ref]]
   where
     written :: ProcessRef -> Activity -> Written
-    written ref act = Written{wnPlace = activityLocation act, wnTakes = M.fromListWith (+) (map (line ref) (exchanges act))}
+    written ref act = Written{wnPlace = activityLocation act, wnTakes = M.fromListWith (+) [(ltTakes one, ltAmount one) | one <- map (taken ref) (exchanges act)]}
 
-    line :: ProcessRef -> Exchange -> (Takes, Double)
-    line ref one = (Takes{tkFlow = exchangeFlowId one, tkUnit = unit, tkSupplier = statedSupplier one, tkHome = homeOf ref one =<< statedSupplier one, tkIn = exchangeIsInput one}, amount)
-      where
-        unit :: UUID
-        amount :: Double
-        (unit, amount) = fromMaybe (exchangeUnitId one, exchangeAmount one) $ do
-            counted <- asum [tfUnitId <$> M.lookup (exchangeFlowId one) (dbTechFlows db), wfUnitId <$> M.lookup (exchangeFlowId one) (dbWasteFlows db)]
-            from <- M.lookup (exchangeUnitId one) (dbUnits db)
-            to <- M.lookup counted (dbUnits db)
-            (counted,) <$> convertUnit units (unitName from) (unitName to) (exchangeAmount one)
-
-    -- A line of the model says where its supplier was found; one written by hand is linked to it.
-    homeOf :: ProcessRef -> Exchange -> UUID -> Maybe SupplierHome
-    homeOf ref one supplier =
-        asum
-            [ rsDatabase <$> claimedRecord (exchangeSupplierClaim one)
-            , Here <$ processOf db (ProcessRef supplier (exchangeFlowId one))
-            , In . DatabaseName <$> M.lookup (ref, ProcessRef supplier (exchangeFlowId one)) linkedIn
-            ]
-
-    -- By who buys and what is bought: a line that names its supplier is linked to one database.
-    linkedIn :: Map (ProcessRef, ProcessRef) Text
-    linkedIn = M.fromList [((ProcessRef (cdlConsumerActUUID link) (cdlConsumerProdUUID link), ProcessRef (cdlSupplierActUUID link) (cdlConsumerFlowId link)), cdlSourceDatabase link) | link <- dbCrossDBLinks db]
+    taken :: ProcessRef -> Exchange -> LineTaken
+    taken = takenIn units db
 
 -- | Amounts that only the last digit of a computer tells apart are the same.
 sameAs :: Written -> Written -> Bool
