@@ -96,6 +96,7 @@ import qualified Service
 import qualified Service.Aggregate as Agg
 import qualified Service.Compare as Compare
 import qualified Service.CompareMethods as CompareMethods
+import Service.RecipeLines (recipeLinesOf)
 import SharedSolver (SharedSolver, computeInventoryMatrixWithDepsCached)
 import qualified SharedSolver
 import Skill (Skill, skillContents, skillEntry, skillName, skillResource, skillUri)
@@ -1796,6 +1797,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.EditDatabaseParameters -> callEditDatabaseParameters dbManager origin rid args
     R.EditFlows -> callEditFlows dbManager origin rid args
     R.GetRecipes -> callGetRecipes dbManager rid args
+    R.GetRecipeLines -> withDb dbManager rid args $ callGetRecipeLines dbManager rid args
     R.TryRecipes -> callTryRecipes dbManager mHosting rid args
     R.WriteRecipes -> callWriteRecipes dbManager origin mBaseUrl rid args
     R.ListScenarios -> callScenarios dbManager rid args (\_ -> pure ())
@@ -3395,6 +3397,13 @@ callGetRecipes dbManager rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     kept <- ExceptT (first refusalMessage <$> databaseRecipes dbManager dbName)
     return $ toolSuccessJson rid (toJSON (recipesToAPI kept))
+
+callGetRecipeLines :: DatabaseManager -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
+callGetRecipeLines dbManager rid args (db, _) = runTool rid $ do
+    pid <- except (requireText "process_id" args)
+    units <- liftIO (DM.getMergedUnitConfig dbManager)
+    lines' <- liftService (recipeLinesOf units db pid)
+    pure (toolSuccessJson rid (toJSON lines'))
 
 callTryRecipes :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
 callTryRecipes dbManager mHosting rid args = runTool rid $ do

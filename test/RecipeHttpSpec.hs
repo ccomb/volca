@@ -23,7 +23,7 @@ import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
 import qualified API.Resources as R
-import ActivityWriteHandlerSpec (sent)
+import ActivityWriteHandlerSpec (sent, sentAsking)
 import App.Env (AppEnv (..))
 import Config (DatabaseConfig (..), HostingConfig (..))
 import Database.Edit (copyDatabase)
@@ -121,6 +121,71 @@ spec = describe "a process model over HTTP" $ do
             (status, keptIn =<< decode answer) `shouldBe` (200, both)
             keptIn <$> calling manager Nothing "try_recipes" ["files" .= named withoutOrganic, keeping, "collection" .= ("counted" :: Text)] `shouldReturn` both
             fst <$> trying manager (("kept" .= [farm]) : tried withoutOrganic) `shouldReturn` 400
+
+    it "says where the numbers of a process come from: each line of its recipe, its formula and every cell it read" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            (status, answer) <- explaining manager (processRefText (minted "farm" "IN organic"))
+            (status, decode answer)
+                `shouldBe` ( 200
+                           , Just
+                                ( object
+                                    [ "recipe" .= ("farm" :: Text)
+                                    , "variant" .= ("IN organic" :: Text)
+                                    , "lines"
+                                        .= [ object
+                                                [ "line" .= ("fertilisers" :: Text)
+                                                , "formula" .= ("quantity / yield" :: Text)
+                                                , "value" .= (5000 / 1700 :: Double)
+                                                , "unit" .= ("kg" :: Text)
+                                                , "cells" .= [cell "fertiliser_use" "1" "fertiliser" "compost", cell "fertiliser" "compost" "supplier" "compost", cell "fertiliser_use" "1" "quantity" "5000", yield]
+                                                , "exception" .= Null
+                                                , "reaches" .= object ["kind" .= ("input" :: Text), "name" .= ("compost" :: Text), "processId" .= processRefText compostRef, "database" .= ("background" :: Text), "flowId" .= Null, "amount" .= (5000 / 1700 :: Double), "unit" .= ("kg" :: Text)]
+                                                , "notCounted" .= Null
+                                                ]
+                                           , object
+                                                [ "line" .= ("n2o" :: Text)
+                                                , "formula" .= ("total(fertiliser_use; quantity * fertiliser.n_content * ef_n2o) * 44/28 / yield" :: Text)
+                                                , "value" .= emitted
+                                                , "unit" .= ("kg" :: Text)
+                                                , "cells" .= [object ["table" .= ("common" :: Text), "row" .= Null, "column" .= ("n2o" :: Text), "value" .= ("n2o" :: Text), "sources" .= ([] :: [Text])], cell "fertiliser_use" "1" "quantity" "5000", cell "fertiliser_use" "1" "fertiliser" "compost", cell "fertiliser" "compost" "n_content" "0.015", cell "chain" "IN organic" "ef_n2o" "0.01", yield]
+                                                , "exception" .= Null
+                                                , "reaches" .= object ["kind" .= ("emission" :: Text), "name" .= ("n2o" :: Text), "processId" .= Null, "database" .= Null, "flowId" .= n2oId, "amount" .= emitted, "unit" .= ("kg" :: Text)]
+                                                , "notCounted" .= Null
+                                                ]
+                                           ]
+                                    ]
+                                )
+                           )
+            told <- calling manager Nothing "get_recipe_lines" ["process_id" .= processRefText (minted "farm" "IN organic")]
+            Just told `shouldBe` decode answer
+
+    it "says the process of the model that a line buys, and refuses a process that no model computes" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            ginning <- linesFrom manager (minted "ginning" "IN organic")
+            let bought = [(field "line" line, within ["reaches", "processId"] line, within ["reaches", "database"] line) | line <- ginning]
+            take 1 bought `shouldBe` [(Just "seed_cotton", Just (toJSON (processRefText (minted "farm" "IN organic"))), Just Null)]
+            fst <$> explaining manager (processRefText compostRef) `shouldReturn` 404
+            fst <$> explaining manager "compost" `shouldReturn` 400
+            fst <$> explainingIn manager "elsewhere" (processRefText compostRef) `shouldReturn` 404
+            fst <$> sent (envOf manager) "GET" ["model", "recipes", "lines"] Null `shouldReturn` 400
+            (status, refused) <- explainingIn manager "background" (processRefText compostRef)
+            (status, body refused) `shouldBe` (400, "compost production is computed by no process model: its lines hold the amounts its author gave.")
+
+    it "says which lines of a process an exception replaced or added, and why one gives nothing" $
+        withEmptyModel $ \manager -> do
+            let replaced = excepting "ginning.toml" "IN organic" ["line = \"lorry\"", "replace = { amount = 2 }"]
+                added = excepting "ginning.toml" "IN organic" ["line = \"manure\"", "add = { kind = \"input\", supplier = \"compost\", amount = \"3 * fibre_share\", unit = \"kg\" }"]
+            (status, answer) <- posting manager (files (replaced (added (changed "fertiliser.csv" "compost,compost" "compost,elsewhere: made on the farm" sentFiles))))
+            (status, KM.lookup "blocked" =<< decode answer) `shouldBe` (200, Just (toJSON [lpgMissing]))
+            ginning <- linesFrom manager (minted "ginning" "IN organic")
+            [(field "line" line, KM.lookup "formula" line, exception) | line <- ginning, Just exception <- [KM.lookup "exception" line], exception /= Null]
+                `shouldBe` [ (Just "lorry", Just Null, object ["reason" .= ("Told by the mill" :: Text), "added" .= False])
+                           , (Just "manure", Just "3 * fibre_share", object ["reason" .= ("Told by the mill" :: Text), "added" .= True])
+                           ]
+            farm <- linesFrom manager (minted "farm" "IN organic")
+            [(field "line" line, KM.lookup "reaches" line, field "notCounted" line) | line <- take 1 farm] `shouldBe` [(Just "fertilisers", Just Null, Just "elsewhere: made on the farm")]
 
     it "takes out the file sent as null" $
         withEmptyModel $ \manager -> do
@@ -318,6 +383,29 @@ spec = describe "a process model over HTTP" $ do
         (status, answer) <- sent (envOf manager) "GET" [name, "activity", processRefText ref] Null
         status `shouldBe` 200
         pure (KM.lookup "madeBy" =<< parseMaybe parseJSON =<< KM.lookup "activity" =<< decode answer)
+
+    explaining :: DatabaseManager -> Text -> IO (Int, BL.ByteString)
+    explaining manager = explainingIn manager "model"
+
+    explainingIn :: DatabaseManager -> Text -> Text -> IO (Int, BL.ByteString)
+    explainingIn manager name process = sentAsking (envOf manager) "GET" [name, "recipes", "lines"] [("process_id", Just process)] Null
+
+    linesFrom :: DatabaseManager -> ProcessRef -> IO [KM.KeyMap Value]
+    linesFrom manager ref = do
+        (_, answer) <- explaining manager (processRefText ref)
+        pure (fromMaybe [] (parseMaybe parseJSON =<< KM.lookup "lines" =<< decode answer))
+
+    yield :: Value
+    yield = cell "chain" "IN organic" "yield" "1700"
+
+    emitted :: Double
+    emitted = 5000 * 0.015 * 0.01 * 44 / 28 / 1700
+
+    cell :: Text -> Text -> Text -> Text -> Value
+    cell table row column value = object ["table" .= table, "row" .= row, "column" .= column, "value" .= value, "sources" .= ([] :: [Text])]
+
+    field :: KM.Key -> KM.KeyMap Value -> Maybe Text
+    field name one = KM.lookup name one >>= parseMaybe parseJSON
 
     posting :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
     posting manager = sent (envOf manager) "POST" ["model", "recipes"] . object

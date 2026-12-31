@@ -150,6 +150,25 @@ def test_get_recipes_dispatch(mocked_client, make_response):
     assert session.get.call_args[0][0] == "http://test.local/api/v1/db/other/recipes"
 
 
+def test_get_recipe_lines_names_the_process(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 170
+    session.get.return_value = make_response({"recipe": "farm", "variant": "north", "lines": []})
+    assert client.get_recipe_lines("a_b")["recipe"] == "farm"
+    assert session.get.call_args[0][0] == "http://test.local/api/v1/db/testdb/recipes/lines"
+    assert session.get.call_args[1]["params"] == [("process_id", "a_b")]
+
+
+def test_get_recipe_lines_needs_revision_170(mocked_client):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 169
+    with pytest.raises(VolcaError, match="wire revision >= 170"):
+        client.get_recipe_lines("a_b")
+    session.get.assert_not_called()
+
+
 def test_try_recipes_sends_the_files_and_the_collection(mocked_client, make_response):
     client, session = mocked_client
     client._checked = True

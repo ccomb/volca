@@ -225,6 +225,9 @@ spec = do
             fmap (\sent -> (rwqTakeOver sent, rwqKeep sent)) (eitherDecode (encode (object said))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
             fmap (\sent -> (rtqTakeOver sent, rtqKeep sent)) (eitherDecode (encode (object (("collection" .= ("EF 3.1" :: T.Text)) : said)))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
 
+        it "parses `database recipes lines NAME PROCESS_ID`" $
+            parseCmd ["database", "recipes", "lines", "mydb", "a_b"] `shouldReturn` Database (DbRecipesLines "mydb" "a_b")
+
         it "parses `database recipes get NAME FOLDER`, which writes over nothing unless forced" $ do
             parseCmd ["database", "recipes", "get", "mydb", "here"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") KeepDiffering)
             parseCmd ["database", "recipes", "get", "mydb", "here", "--force"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") ReplaceDiffering)

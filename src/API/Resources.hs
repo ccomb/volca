@@ -166,6 +166,7 @@ data Resource
     | EditDatabaseParameters
     | EditFlows
     | GetRecipes
+    | GetRecipeLines
     | TryRecipes
     | WriteRecipes
     | ListScenarios
@@ -291,6 +292,7 @@ resourceMutates r = case r of
     EditDatabaseParameters -> True
     EditFlows -> True
     GetRecipes -> False
+    GetRecipeLines -> False
     TryRecipes -> False
     WriteRecipes -> True
     ListScenarios -> False
@@ -393,6 +395,7 @@ resourceNeeds r = case r of
     EditFlows -> Nothing
     -- The write answers the files back, amounts and all.
     GetRecipes -> Just ReadInventory
+    GetRecipeLines -> Just ReadInventory
     TryRecipes -> Just ReadInventory
     WriteRecipes -> Just ReadInventory
     -- Values a caller chose, never the database's.
@@ -478,6 +481,7 @@ resourceUsage r = case r of
     EditDatabaseParameters -> Nothing
     EditFlows -> Nothing
     GetRecipes -> Nothing
+    GetRecipeLines -> Just Reading
     TryRecipes -> Nothing
     WriteRecipes -> Nothing
     ListScenarios -> Nothing
@@ -581,6 +585,7 @@ apiPath r = case r of
     EditDatabaseParameters -> Just (POST, ["db", "{dbName}", "parameters"])
     EditFlows -> Just (POST, ["db", "{dbName}", "flows"])
     GetRecipes -> Just (GET, ["db", "{dbName}", "recipes"])
+    GetRecipeLines -> Just (GET, ["db", "{dbName}", "recipes", "lines"])
     TryRecipes -> Just (POST, ["db", "{dbName}", "recipes", "try"])
     WriteRecipes -> Just (POST, ["db", "{dbName}", "recipes"])
     ListScenarios -> Just (GET, ["db", "{dbName}", "scenarios"])
@@ -674,6 +679,7 @@ mcpName r = case r of
     EditDatabaseParameters -> "edit_database_parameters"
     EditFlows -> "edit_flows"
     GetRecipes -> "get_recipes"
+    GetRecipeLines -> "get_recipe_lines"
     TryRecipes -> "try_recipes"
     WriteRecipes -> "write_recipes"
     ListScenarios -> "list_scenarios"
@@ -1428,6 +1434,15 @@ description r = case r of
         \not made, by reason), uncounted (lines that give nothing, and why), lost, \
         \elsewhere and several (suppliers no longer where they were found), \
         \warnings. A database without a model answers no file."
+    GetRecipeLines ->
+        "Where the numbers of a process come from, when a process model computes it \
+        \(get_activity says so: madeBy). One entry per line of its recipe: formula, \
+        \null where the recipe writes a number, value and unit; cells, every cell \
+        \read, by table, row and column, each with its value and sources; exception, \
+        \why this process departs from its recipe; reaches, the supplier or the flow, \
+        \with the amount the process counts; or notCounted, why the line gives \
+        \nothing. Two lines that reach the same are one line of the process, whose \
+        \amount is their sum."
     TryRecipes ->
         "What a change of a process model would do, scored without writing it: send \
         \the files that write_recipes would take. Answer: processes, those that \
@@ -2261,6 +2276,7 @@ params r = case r of
         , pSource
         ]
     GetRecipes -> [pDatabase]
+    GetRecipeLines -> [pDatabase, pProcessId]
     TryRecipes ->
         [ pDatabase
         , Param "files" "object" Required "The files as write_recipes would take them: each name with its whole text, null for a file to remove, a file not named as it is."

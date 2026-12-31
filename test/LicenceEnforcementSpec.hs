@@ -140,8 +140,8 @@ spec = do
 
         it "refuses to read or write the process model, both giving its files" $ do
             manager <- managerUnder inventoryKept
-            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)]]
-            map errorText replies `shouldBe` replicate 2 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
+            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" []]
+            map errorText replies `shouldBe` replicate 3 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
 
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept

@@ -4,7 +4,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
-{-# LANGUAGE ViewPatterns #-}
 
 {- |
 Module      : Database.Recipe
@@ -486,8 +485,9 @@ data Counted = Counted
 
 given :: Context -> RecipeName -> VariantLine -> Scope -> Known Given
 given context recipe written scope =
-    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((nubOrd -> cells, (reached, stated)), unit) ->
-        Given written stated cells <$> traverse (counted (concatMap crSources cells) stated unit) reached
+    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((read', (reached, stated)), unit) ->
+        let cells = nubOrd read'
+         in Given written stated cells <$> traverse (counted (concatMap crSources cells) stated unit) reached
   where
     line :: RecipeLine
     line = vlLine written
@@ -657,7 +657,7 @@ work context variant asked = case M.lookup variant (ixVariants model) of
                     <* refusing (concatMap NE.toList problems) ()
                     <*> traverse exchange [joined | one <- nubOrd (map (meeting . coReached) counted), Just joined <- [M.lookup one kept]]
             , wkBuysFrom = [bought | MeetSupplier _ (OfModel bought) <- M.keys kept]
-            , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = VariantLine{vlLine = line}, gvStated = stated, gvCounts = Left why} <- gives]
+            , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = amount, ucUnit = rlUnit line} | Given{gvLine = VariantLine{vlLine = line}, gvStated = amount, gvCounts = Left why} <- gives]
             , wkTwice =
                 [ Twice{twVariant = variant, twAdded = one, twLine = other}
                 | (one, reached) <- takenBy

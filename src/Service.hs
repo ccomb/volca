@@ -1401,6 +1401,12 @@ calculateActivityStats activity =
         , psLocation = activityLocation activity
         }
 
+-- | The recipe and the row a process is computed from; 'Nothing' for one written by hand or read from a file.
+madeAs :: Database -> ProcessId -> Maybe Variant
+madeAs db processId = do
+    ref <- processIdToRef db processId
+    fst <$> L.find ((== ref) . snd) (madeVariants (dbRecipes db))
+
 {- | Convert Activity to ActivityForAPI with unit names
 Note: This function requires the ProcessId to get the activity UUID
 -}
@@ -1412,10 +1418,7 @@ convertActivityForAPI db processId activity =
             whole <- activityId
             block <- M.lookup whole (dbBlocks db)
             pure WholeProcessAPI{wpaProcessId = UUID.toText whole, wpaSharedBy = blKey block}
-        madeBy = do
-            ref <- processIdToRef db processId
-            (Variant (RecipeName recipe) (RowKey row), _) <- L.find ((== ref) . snd) (madeVariants (dbRecipes db))
-            pure VariantAPI{vraRecipe = recipe, vraVariant = row}
+        madeBy = (\(Variant (RecipeName recipe) (RowKey row)) -> VariantAPI{vraRecipe = recipe, vraVariant = row}) <$> madeAs db processId
         -- A reference whose flow is unknown has no name, and is reported as absent.
         namedProduct = mfilter (not . T.null . rpName) (referenceProductOf (dbTechFlows db) (dbUnits db) activity)
         linkMap = buildCrossDBLinkMap db processId

@@ -284,6 +284,15 @@ def fixture_spec() -> dict[str, Any]:
                 }
                 for method, operation in (("get", "get_recipes"), ("post", "write_recipes"))
             },
+            "/api/v1/db/{dbName}/recipes/lines": {
+                "get": {
+                    "operationId": "get_recipe_lines",
+                    "parameters": [
+                        {"name": "dbName", "in": "path", "required": True, "schema": {"type": "string"}},
+                        {"name": "process_id", "in": "query", "required": True, "schema": {"type": "string"}},
+                    ],
+                },
+            },
             "/api/v1/db/{dbName}/recipes/try": {
                 "post": {
                     "operationId": "try_recipes",
