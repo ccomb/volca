@@ -8,12 +8,12 @@ module RecipeHttpSpec (spec) where
 
 import Control.Concurrent.QSem (newQSem)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Data.Aeson (Value (..), decode, object, parseJSON, toJSON, (.=))
+import Data.Aeson (FromJSON, Value (..), decode, object, parseJSON, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -23,7 +23,7 @@ import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
 import qualified API.Resources as R
-import API.Types (ReachedKind (..))
+import API.Types (ReachedKind (..), RecipeLineAPI (..), SheetLineAPI (..), SheetVariantAPI (..))
 import ActivityWriteHandlerSpec (sent, sentAsking)
 import App.Env (AppEnv (..))
 import Config (DatabaseConfig (..), HostingConfig (..))
@@ -83,6 +83,49 @@ spec = describe "a process model over HTTP" $ do
             (status, answer) <- posting manager (saying (map (<> ["9"]) cells))
             (status, "place.csv: " `T.isInfixOf` body answer) `shouldBe` (400, True)
             fst <$> posting manager ["files" .= object ["place.csv" .= (3 :: Int)]] `shouldReturn` 400
+
+    it "gives every line of files that are not written, and writes nothing" $
+        withEmptyModel $ \manager -> do
+            before <- history manager
+            (status, answer) <- sheeting manager (files sentFiles)
+            let field name = KM.lookup name =<< decode answer :: Maybe Value
+            (status, field "choices", field "refusals") `shouldBe` (200, Just (toJSON ([] :: [Value])), Just (toJSON ([] :: [Value])))
+            history manager `shouldReturn` before
+            _ <- posting manager (files sentFiles)
+            written <- history manager
+            fst <$> posting manager ["files" .= field "says"] `shouldReturn` 200
+            history manager `shouldReturn` written
+            told <- calling manager Nothing "get_recipe_sheet" ["files" .= object [], "recipe" .= ("ginning" :: Text)]
+            fmap (map lineStates) (parseMaybe parseJSON =<< KM.lookup "variants" told)
+                `shouldBe` Just [("IN organic", True, ["seed_cotton", "electricity", "lpg", "lorry"], []), ("TR conventional", False, ["seed_cotton", "electricity", "lorry"], ["lpg"])]
+            fst <$> sheeting manager ["files" .= object [], "recipe" .= ("spinning" :: Text)] `shouldReturn` 400
+
+    it "computes a value changed for one process, changed for all, or set apart, and a write keeps the rest of the text" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            says <- fromMaybe M.empty . field' "says" <$> calling manager Nothing "get_recipe_sheet" ["files" .= object []]
+            before <- history manager
+            start <- lorries manager M.empty
+            let itsOwn = M.adjust (KM.insert "rows" (toJSON [if take 1 row == ["IN organic"] then take 10 row <> ["60"] else row | row <- rowsIn "chain.csv" says])) "chain.csv" says
+                unread = M.adjust (KM.mapWithKey (\key -> if key == "inputs" then ofLine "lorry" (KM.insert "amount" (Number 0.2)) else id)) "ginning.toml" says
+                forAll = M.adjust (KM.insert "columns" (toJSON (take 10 (fromMaybe [] (field' "columns" =<< M.lookup "chain.csv" says) :: [Text]))) . KM.insert "rows" (toJSON (map (take 10) (rowsIn "chain.csv" says)))) "chain.csv" unread
+                apartOne = M.adjust (KM.insert "exceptions" (toJSON [object ["variant" .= ("IN organic" :: Text), "line" .= ("lorry" :: Text), "replace" .= object ["amount" .= (0.5 :: Double)], "reason" .= ("The gin is on the farm" :: Text)]])) "ginning.toml" says
+            lorries manager itsOwn `shouldReturn` zipWith (*) [2, 1] start
+            lorries manager forAll `shouldReturn` [0.2, 0.2]
+            refusalsOf manager unread `shouldReturn` Just ["chain.csv: haul_ginning is read by no recipe"]
+            refusalsOf manager forAll `shouldReturn` Just []
+            lorries manager apartOne `shouldReturn` (0.5 : drop 1 start)
+            history manager `shouldReturn` before
+            textAfter manager itsOwn "chain.csv" `shouldReturn` M.lookup "chain.csv" (changed "chain.csv" "180,0,30" "180,0,60" chainFiles)
+            textAfter manager forAll "ginning.toml" `shouldReturn` M.lookup "ginning.toml" (changed "ginning.toml" "\"haul_ginning * fibre_share / fibre\"" "0.2" chainFiles)
+            textAfter manager apartOne "ginning.toml" `shouldReturn` ((<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lorry\"\nreplace = { amount = 0.5 }\nreason = \"The gin is on the farm\"\n") <$> M.lookup "ginning.toml" chainFiles)
+
+    it "offers the nearest processes for a supplier that no process answers" $
+        withEmptyModel $ \manager -> do
+            (_, answer) <- sheeting manager (files (changed "suppliers.csv" "lorry transport,GLO" "lorry transports,GLO" sentFiles))
+            let choices = decode answer >>= field' "choices" :: Maybe [KM.KeyMap Value]
+            [(field "supplier" one, field' "matching" one, take 1 <$> field' "candidates" one) | one <- fromMaybe [] choices]
+                `shouldBe` [(Just "lorry", Just False, Just [object ["processId" .= processRefText lorryRef, "name" .= ("lorry transport" :: Text), "place" .= ("GLO" :: Text), "product" .= ("lorry transport" :: Text), "unit" .= ("t*km" :: Text), "database" .= ("background" :: Text)]])]
 
     it "is refused in a file whose name leads elsewhere, and in a request that holds no file or misspells one" $
         withEmptyModel $ \manager -> do
@@ -400,6 +443,41 @@ spec = describe "a process model over HTTP" $ do
         (status, answer) <- sent (envOf manager) "GET" [name, "activity", processRefText ref] Null
         status `shouldBe` 200
         pure (KM.lookup "madeBy" =<< parseMaybe parseJSON =<< KM.lookup "activity" =<< decode answer)
+
+    sheeting :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
+    sheeting manager = sent (envOf manager) "POST" ["model", "recipes", "sheet"] . object
+
+    field' :: (FromJSON a) => KM.Key -> KM.KeyMap Value -> Maybe a
+    field' name one = KM.lookup name one >>= parseMaybe parseJSON
+
+    rowsIn :: Text -> M.Map Text (KM.KeyMap Value) -> [[Text]]
+    rowsIn file says = fromMaybe [] (M.lookup file says >>= field' "rows")
+
+    -- The lines of a recipe as it says them, one of them changed.
+    ofLine :: Text -> (KM.KeyMap Value -> KM.KeyMap Value) -> Value -> Value
+    ofLine name change lines' = toJSON [if field "line" one == Just name then change one else one | one <- fromMaybe [] (parseMaybe parseJSON lines')]
+
+    -- What the ginning takes of the lorry in each chain, these files being sent.
+    lorries :: DatabaseManager -> M.Map Text (KM.KeyMap Value) -> IO [Double]
+    lorries manager says = do
+        told <- calling manager Nothing "get_recipe_sheet" ["files" .= says, "recipe" .= ("ginning" :: Text)]
+        pure [liaValue given | one <- fromMaybe [] (field' "variants" told), line <- shvLines one, shlLine line == "lorry", Just given <- [shlGiven line]]
+
+    refusalsOf :: DatabaseManager -> M.Map Text (KM.KeyMap Value) -> IO (Maybe [Text])
+    refusalsOf manager says = field' "refusals" <$> calling manager Nothing "get_recipe_sheet" ["files" .= says]
+
+    -- A file once these are written over the model of the example.
+    textAfter :: DatabaseManager -> M.Map Text (KM.KeyMap Value) -> FileName -> IO (Maybe Text)
+    textAfter manager says (FileName file) = do
+        (status, answer) <- posting manager ["files" .= says]
+        (status, if status == 200 then "" else body answer) `shouldBe` (200, "")
+        (_, kept) <- reading manager "model"
+        _ <- posting manager (files chainFiles)
+        pure (decode kept >>= field' "files" >>= M.lookup file)
+
+    -- A variant, whether it is made, the lines that give something, and those that wait.
+    lineStates :: SheetVariantAPI -> (Text, Bool, [Text], [Text])
+    lineStates one = (shvVariant one, shvMade one, [shlLine line | line <- shvLines one, Just given <- [shlGiven line], isJust (liaReaches given)], [shlLine line | line <- shvLines one, not (null (shlWaits line))])
 
     explaining :: DatabaseManager -> Text -> IO (Int, BL.ByteString)
     explaining manager = explainingIn manager "model"

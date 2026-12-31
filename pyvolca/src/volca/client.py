@@ -4247,6 +4247,42 @@ class Client:
         body = {"files": dict(files), "collection": collection, **self._moved(take_over, keep)}
         return self._call("try_recipes", body=body, db_name=self._db(db_name))
 
+    def get_recipe_sheet(
+        self,
+        files: Mapping[str, str | Mapping[str, Any] | None] | None = None,
+        *,
+        recipe: str | None = None,
+        take_over: Sequence[str] = (),
+        keep: Sequence[str] = (),
+        db_name: str | None = None,
+    ) -> dict:
+        """The process model line by line, as files that are not written would
+        make it::
+
+            sheet = client.get_recipe_sheet({"bakery.csv": "bakery,place,power\\nnorth,IN,700\\n"})
+            for one in sheet["variants"]:
+                one["variant"], one["made"], one["waits"]
+                [(line["line"], line["given"] and line["given"]["value"]) for line in one["lines"]]
+
+        Without ``files``, the model the database holds; ``files``,
+        ``take_over`` and ``keep`` are those of :meth:`write_recipes`, and
+        ``recipe`` keeps the variants of one recipe. A line has under
+        ``given`` what :meth:`get_recipe_lines` answers of it, ``None`` while
+        it waits, and ``waits`` says for what.
+
+        ``says`` holds each file as what it says, a form that
+        :meth:`write_recipes` takes back. ``choices`` names the suppliers to
+        choose: each of the ``candidates`` answers the row when ``matching``
+        is true, else none does and these come nearest. ``refusals`` says what
+        would refuse the write. Nothing is kept, so an engine that takes no
+        change answers too. Needs wire revision 170.
+        """
+        self._require_wire(170, "get_recipe_sheet", engine_hint="0.22.0")
+        body: dict[str, Any] = {"files": dict(files or {}), **self._moved(take_over, keep)}
+        if recipe is not None:
+            body["recipe"] = recipe
+        return self._call("get_recipe_sheet", body=body, db_name=self._db(db_name))
+
     def write_recipes(
         self,
         files: Mapping[str, str | Mapping[str, Any] | None],

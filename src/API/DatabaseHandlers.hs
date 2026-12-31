@@ -47,6 +47,8 @@ module API.DatabaseHandlers (
     editDatabaseParametersHandler,
     editFlowsHandler,
     readRecipesHandler,
+    sheetOfRecipesHandler,
+    askedSheet,
     writeRecipesHandler,
     recipesToAPI,
     flowsReportToAPI,
@@ -222,6 +224,8 @@ import API.Types (
     QualityOffenderAPI (..),
     QualityReportAPI (..),
     RecipesAPI (..),
+    RecipesSheetAPI,
+    RecipesSheetRequest (..),
     RecipesWriteRequest (..),
     RefDataListResponse (..),
     RefDataRowsResponse (..),
@@ -316,6 +320,7 @@ import Database.Edit (
     editFlows,
     importRefusalText,
     importWork,
+    recipesSheet,
     refusalMessage,
     setProducts,
     supplyMissing,
@@ -464,6 +469,7 @@ import OlcaSchema.Package (isOlcaPackage, readPackage)
 import Parametric (Setting, recorded)
 import Service (Exclusions (..))
 import qualified Service
+import Service.RecipeLines (sheetToAPI)
 import qualified SharedSolver
 import SimaPro.Substances (parseSimaProSubstances, shippedSimaProSpelling)
 import SubstanceRegistry (statedCas)
@@ -1178,6 +1184,18 @@ readRecipesHandler dbName = do
     refuseUnlessGranted ReadInventory dbName
     dbManager <- asks aeDbManager
     either refuseWrite (pure . recipesToAPI) =<< liftIO (databaseRecipes dbManager dbName)
+
+-- | A process model line by line, as the files sent would make it. Nothing is written.
+sheetOfRecipesHandler :: Text -> RecipesSheetRequest -> AppM RecipesSheetAPI
+sheetOfRecipesHandler dbName req = do
+    refuseUnlessGranted ReadInventory dbName
+    dbManager <- asks aeDbManager
+    either refuseWrite pure =<< liftIO (askedSheet dbManager dbName req)
+
+askedSheet :: DatabaseManager -> Text -> RecipesSheetRequest -> IO (Either WriteRefusal RecipesSheetAPI)
+askedSheet manager dbName req =
+    (>>= either (Left . Malformed . NE.toList) Right . sheetToAPI (rsqRecipe req))
+        <$> recipesSheet manager dbName RecipesAsked{raFiles = M.mapKeysMonotonic FileName (rsqFiles req), raTakeOver = fold (rsqTakeOver req), raKeep = fold (rsqKeep req)}
 
 {- | Write files of a process model. The answer gives every file back, whose
 tables hold the amounts, so it is refused where the reading is.

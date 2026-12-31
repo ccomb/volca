@@ -1622,6 +1622,29 @@ one exchange of the process, whose amount is their sum.
 
 A process that no model computes is refused. Needs wire revision 170.
 
+##### `Client.get_recipe_sheet(files: Mapping[str, str | Mapping[str, Any] | None] | None = None, *, recipe: str | None = None, take_over: Sequence[str] = (), keep: Sequence[str] = (), db_name: str | None = None) -> dict`
+
+The process model line by line, as files that are not written would
+make it::
+
+    sheet = client.get_recipe_sheet({"bakery.csv": "bakery,place,power\nnorth,IN,700\n"})
+    for one in sheet["variants"]:
+        one["variant"], one["made"], one["waits"]
+        [(line["line"], line["given"] and line["given"]["value"]) for line in one["lines"]]
+
+Without ``files``, the model the database holds; ``files``,
+``take_over`` and ``keep`` are those of `write_recipes`, and
+``recipe`` keeps the variants of one recipe. A line has under
+``given`` what `get_recipe_lines` answers of it, ``None`` while
+it waits, and ``waits`` says for what.
+
+``says`` holds each file as what it says, a form that
+`write_recipes` takes back. ``choices`` names the suppliers to
+choose: each of the ``candidates`` answers the row when ``matching``
+is true, else none does and these come nearest. ``refusals`` says what
+would refuse the write. Nothing is kept, so an engine that takes no
+change answers too. Needs wire revision 170.
+
 ##### `Client.get_recipes(*, db_name: str | None = None) -> dict`
 
 The process model of the database: the recipes and tables it makes

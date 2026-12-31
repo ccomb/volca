@@ -7,7 +7,7 @@ module API.Types.Recipes where
 import API.JsonOptions (Stripped (..), parseClosed)
 import API.Types.Activity (ExchangeWithUnit, VariantAPI)
 import API.Types.Database (SupplierElsewhere, SupplierInSeveral)
-import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON)
+import Data.Aeson (FromJSON (..), Object, Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON)
 import Data.Char (toLower)
 import Data.JournalFile (Source)
 import Data.Map.Strict (Map)
@@ -58,7 +58,7 @@ data RecipesTrialAPI = RecipesTrialAPI
     { rtaWrite :: RecipesAPI
     -- ^ What the write would answer
     , rtaRefusals :: [Text]
-    -- ^ What would refuse the write; empty when it would go through
+    -- ^ What would refuse a write that changes something
     , rtaMethods :: [TrialMethodAPI]
     -- ^ The impact categories of the scores
     , rtaProcesses :: [TriedProcessAPI]
@@ -299,3 +299,88 @@ instance FromJSON ReachedKind where
 
 instance ToSchema ReachedKind where
     declareNamedSchema = genericDeclareNamedSchema (fromAesonOptions kindOptions)
+
+{- | Files of a process model to compute line by line, as a write would send them. No
+file at all gives the model the database holds.
+-}
+data RecipesSheetRequest = RecipesSheetRequest
+    { rsqFiles :: Map Text (Maybe FileSent)
+    , rsqTakeOver :: Maybe [Text]
+    , rsqKeep :: Maybe [Text]
+    , rsqRecipe :: Maybe Text
+    -- ^ The variants of this recipe alone, all when it is left out
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped RecipesSheetRequest)
+
+instance FromJSON RecipesSheetRequest where
+    parseJSON = parseClosed
+
+-- | A process model line by line, as these files would make it. Nothing is written.
+data RecipesSheetAPI = RecipesSheetAPI
+    { rshSays :: Map Text Object
+    -- ^ What each file says, with what the engine found of its suppliers and its flows: a table as its @columns@ and its @rows@, a recipe as its keys and values. A write takes it back in this form
+    , rshVariants :: [SheetVariantAPI]
+    , rshChoices :: [SupplierChoiceAPI]
+    -- ^ The suppliers to choose: no process answers their row, or several do
+    , rshRefusals :: [Text]
+    -- ^ What would refuse a write that changes something
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipesSheetAPI)
+
+data SheetVariantAPI = SheetVariantAPI
+    { shvRecipe :: Text
+    , shvVariant :: Text
+    , shvProcess :: Maybe SheetProcessAPI
+    -- ^ Null while its name or its place cannot be written
+    , shvMade :: Bool
+    -- ^ Whether the database has this process today
+    , shvWaits :: [Text]
+    -- ^ What keeps the process from being made; empty when a write would make it
+    , shvLines :: [SheetLineAPI]
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SheetVariantAPI)
+
+data SheetProcessAPI = SheetProcessAPI
+    { shpProcessId :: Text
+    , shpName :: Text
+    , shpPlace :: Text
+    , shpProduct :: Text
+    , shpUnit :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SheetProcessAPI)
+
+data SheetLineAPI = SheetLineAPI
+    { shlLine :: Text
+    , shlWaits :: [Text]
+    -- ^ What keeps it from being computed, empty when it is
+    , shlGiven :: Maybe RecipeLineAPI
+    -- ^ Null while it waits
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SheetLineAPI)
+
+data SupplierChoiceAPI = SupplierChoiceAPI
+    { schSupplier :: Text
+    -- ^ The row of @suppliers.csv@
+    , schMatching :: Bool
+    -- ^ True when each of these answers the row, by its words or by its identifier, false when none does and these come nearest
+    , schCandidates :: [SupplierCandidateAPI]
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierChoiceAPI)
+
+data SupplierCandidateAPI = SupplierCandidateAPI
+    { scdProcessId :: Text
+    , scdName :: Text
+    , scdPlace :: Text
+    , scdProduct :: Text
+    , scdUnit :: Text
+    , scdDatabase :: Maybe Text
+    -- ^ Null for the database that holds the model
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierCandidateAPI)
