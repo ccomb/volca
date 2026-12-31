@@ -4529,8 +4529,8 @@ linkedAgain manager dbName loaded = do
     Control.Exception.evaluate . relinkPlan =<< relinkInputs manager dbName loaded [idb | name <- dbDependsOn (ldDatabase loaded), name /= dbName, Just idb <- [M.lookup name indexes]]
 
 {- | A relink against these indexes, within settled dependencies that the cache
-on disk already records. The indexes are taken by name: of two databases that
-hold the same supplier the first one answers, and an edit must not choose
+on disk already records. The indexes are taken in the order of their names: when
+two databases can answer a line, the order decides, and an edit must not choose
 otherwise than a load.
 -}
 relinkInputs :: DatabaseManager -> Text -> LoadedDatabase -> [IndexedDatabase] -> IO RelinkInputs
