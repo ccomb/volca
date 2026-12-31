@@ -5,7 +5,9 @@ database it gives.
 -}
 module RecipeWriteSpec (spec) where
 
-import Control.Monad (void)
+import Control.Concurrent.Async (wait, withAsync)
+import Control.Concurrent.STM (STM, atomically, readTVar, retry)
+import Control.Monad (mfilter, void)
 import Data.Aeson (Value (..), encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
@@ -33,7 +35,7 @@ import Database.Edit (DeleteOutcome (..), DeleteRequest (..), DeleteRun (..), Fl
 import Database.Journal (Refiling (..), filings, journalPath, nothingStated, readJournal)
 import Database.Line (Quantity (..), productFlowOf, productLine, recorded, supplierLine)
 import Database.Loader (GapEdge (..), GapReason (..), lostDemands)
-import Database.Manager (DatabaseManager, DependencyEdit (..), addDependencyToStaged, finalizeDatabase, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
+import Database.Manager (DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), addDependencyToStaged, finalizeDatabase, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), applyRecipes, insertActivities)
 import Database.Recipe (Blocking (..), Uncounted (..))
 import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierHome (..), SupplierKey, Variant (..), bookTexts, readBook)
@@ -742,6 +744,16 @@ writeRecipesSpec = describe "writeRecipes" $ do
             _ <- writing manager (coldStore "grid_in")
             M.map M.keys . rsMade . dbRecipes <$> heldModel manager `shouldReturn` M.fromList [("farm", ["IN organic", "TR conventional"]), ("ginning", ["IN organic", "TR conventional"]), ("store", ["north"])]
 
+    it "is seen by nobody without its links to the databases it buys from" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            links <- dbCrossDBLinks <$> heldModel manager
+            links `shouldSatisfy` (not . null)
+            shown <- withAsync (atomically (firstWith corrected manager)) $ \watching -> do
+                _ <- writing manager corrected
+                wait watching
+            map cdlSupplierActUUID (dbCrossDBLinks shown) `shouldMatchList` map cdlSupplierActUUID links
+
     it "refuses a database that is not there, and one that the engine only reads" $
         withEmptyModel $ \manager -> do
             nowhere <- writeRecipes manager "nowhere" noOrigin (sent sentFiles)
@@ -788,6 +800,12 @@ writeRecipesSpec = describe "writeRecipes" $ do
   where
     sent :: M.Map FileName Text -> RecipesSent
     sent files = RecipesSent{stStated = nothingStated, stFiles = M.map Just files}
+
+    -- The database as the engine first shows it with these files.
+    firstWith :: M.Map FileName Text -> DatabaseManager -> STM Database
+    firstWith files manager = do
+        held <- fmap ldDatabase . M.lookup "model" <$> readTVar (dmLoadedDbs manager)
+        maybe retry pure (mfilter ((== files) . bookTexts . rsBook . dbRecipes) held)
 
     sending :: DatabaseManager -> M.Map FileName Text -> IO (Either WriteRefusal RecipesReport)
     sending manager = writeRecipes manager "model" noOrigin . sent
