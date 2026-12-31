@@ -83,22 +83,19 @@ type Checked = Validation (NonEmpty Text)
 -- | A family that makes these processes, or everything that keeps one from being made.
 proposed :: Places -> NonEmpty Text -> Either (NonEmpty Text) Proposal
 proposed places ids = do
-    found <- toEither (traverse (asked places) (nubbed id ids))
-    members <- toEither (traverse (memberOf places) (nubbed bhProcess found))
+    found <- toEither (traverse (asked places) (NE.nub ids))
+    members <- toEither (traverse (memberOf places) (NE.nubBy ((==) `on` bhProcess) found))
     toEither (alikeIn members)
     let family = familyOf (heldBook places) members
     files <- first NE.singleton (filesOf places family members)
     book <- readBook =<< first NE.singleton (written (heldBook places) files)
-    carried <- toEither (traverse (carriedBy book family) (NE.zip (fmKeys family) members))
+    carried <- toEither (traverse (uncurry (carriedBy book family)) (NE.zip (fmKeys family) members))
     pure
         Proposal
             { prFiles = files
             , prTakeOver = if isNothing (plSource places) then map memberRef (toList members) else []
             , prLost = M.fromList [(memberRef member, lost) | (member, after) <- zip (toList members) (toList carried), Just lost <- [NE.nonEmpty (lostBetween (bhActivity (mbProcess member)) after)]]
             }
-
-nubbed :: (Ord key) => (a -> key) -> NonEmpty a -> NonEmpty a
-nubbed key (one :| others) = one :| filter ((/= key one) . key) (nubOrdOn key others)
 
 heldBook :: Places -> RecipeBook
 heldBook = rsBook . dbRecipes . ldHeld . plHolding
@@ -170,8 +167,13 @@ memberName = processName . bhActivity . mbProcess
 memberOf :: Places -> ByHand -> Checked Member
 memberOf places process = Member process <$> product' <*> (summed <$> traverse line [one | one <- exchanges act, not (exchangeIsReference one), exchangeAmount one /= 0]) <* refusing [title <> " has no " <> what | (what, "") <- [("name", activityName act), ("place", activityLocation act)]] ()
   where
+    ref :: ProcessRef
     ref = bhProcess process
+
+    act :: Activity
     act = bhActivity process
+
+    db :: Database
     db = sourceOf places
 
     title :: Text
@@ -187,29 +189,40 @@ memberOf places process = Member process <$> product' <*> (summed <$> traverse l
     product' = case filter exchangeIsReference (exchanges act) of
         [made]
             | exchangeIsInput made -> refuse "is a treatment that takes its waste in as an input, which no model writes"
-            | otherwise -> ProductMade (techName (exchangeFlowId made)) (exchangeAmount made) <$> unitCalled (exchangeUnitId made)
+            | otherwise -> (`ProductMade` exchangeAmount made) <$> techName (exchangeFlowId made) <*> unitCalled (exchangeUnitId made)
         _ -> refuse "does not make one product"
 
-    techName, wasteName :: UUID -> Text
-    techName flow = maybe (UUID.toText flow) tfName (M.lookup flow (dbTechFlows db))
-    wasteName flow = maybe (UUID.toText flow) wfName (M.lookup flow (dbWasteFlows db))
+    techName, wasteName :: UUID -> Checked Text
+    techName flow = maybe unnamed (pure . tfName) (M.lookup flow (dbTechFlows db))
+    wasteName flow = maybe unnamed (pure . wfName) (M.lookup flow (dbWasteFlows db))
+
+    unnamed :: Checked a
+    unnamed = refuse "exchanges a flow its database does not hold"
 
     taken :: Exchange -> LineTaken
     taken = takenIn (plUnits places) db ref
 
     line :: Exchange -> Checked Line
     line one = case one of
-        TechnosphereExchange{techRole = Input} -> supplied AsInput (techName (exchangeFlowId one))
-        TechnosphereExchange{techRole = AvoidedProduct} -> refuse ("displaces " <> techName (exchangeFlowId one) <> ", which no model writes")
-        TechnosphereExchange{} -> refuse "does not make one product"
-        WasteExchange{waIsInput = True} -> refuse ("takes in " <> wasteName (exchangeFlowId one) <> ", a waste, which no model writes")
-        WasteExchange{} -> supplied AsWaste (wasteName (exchangeFlowId one))
+        TechnosphereExchange{techRole = role} -> naming (techName (exchangeFlowId one)) $ \called -> case role of
+            Input -> supplied AsInput called
+            AvoidedProduct -> refuse ("displaces " <> called <> ", which no model writes")
+            Coproduct -> refuse "does not make one product"
+            ReferenceProduct -> refuse "does not make one product"
+            ReferenceInput -> refuse "does not make one product"
+        WasteExchange{waIsInput = received} -> naming (wasteName (exchangeFlowId one)) $ \called ->
+            if received then refuse ("takes in " <> called <> ", a waste, which no model writes") else supplied AsWaste called
         BiosphereExchange{bioFlowId = flow, bioDirection = direction} -> case M.lookup flow (dbBioFlows db) of
-            Nothing -> refuse "exchanges a flow its database does not hold"
+            Nothing -> unnamed
             Just held
                 | exchangeLocation one `notElem` ["", activityLocation act] -> refuse ("states where it exchanges " <> bfName held <> ": " <> exchangeLocation one <> ", which no model writes")
                 | otherwise -> made (Exchanging direction flow) (bfName held) (bfCompartment held)
       where
+        naming :: Checked Text -> (Text -> Checked Line) -> Checked Line
+        naming called said = case called of
+            Failure why -> Failure why
+            Success name -> said name
+
         supplied :: Taken -> Text -> Checked Line
         supplied way called = case (tkSupplier (ltTakes (taken one)), tkHome (ltTakes (taken one))) of
             (Just supplier, Just home) -> made (Buying way (seenFrom home) (ProcessRef supplier (exchangeFlowId one))) called Nothing
@@ -230,6 +243,7 @@ memberOf places process = Member process <$> product' <*> (summed <$> traverse l
     summed :: [Line] -> [Line]
     summed lines' = [total | key <- nubOrd (map keyOf lines'), Just met <- [M.lookup key together], let total = joined met, lnAmount total /= 0]
       where
+        together :: Map (Target, Text) (NonEmpty Line)
         together = groupInOrder [(keyOf one, one) | one <- lines']
 
     keyOf :: Line -> (Target, Text)
@@ -281,8 +295,9 @@ familyOf book members = Family{fmTitle = title, fmName = name, fmCommon = freshN
     name = freshName takenNames (if T.any (\c -> isAscii c && isAlphaNum c) title then title else "family")
 
     -- Two files that only a capital tells apart are refused, and so is a table named as one the engine reads.
+    -- The column that names a process has the name of its family, and no column is named as a function.
     takenNames :: Set Text
-    takenNames = S.fromList (["suppliers", "flows", "sources"] <> [T.toLower base | FileName file <- M.keys (bookTexts book), let (base, _) = T.breakOn "." file])
+    takenNames = S.fromList (["suppliers", "flows", "sources", "total"] <> [T.toLower base | FileName file <- M.keys (bookTexts book), let (base, _) = T.breakOn "." file])
 
     keys :: NonEmpty Text
     process :: Maybe Text
@@ -320,7 +335,7 @@ cellHolds text = not (T.null text) && T.strip text == text
 -- The files
 -- ---------------------------------------------------------------------------
 
--- | A column to write, with one cell for each process.
+-- | A column to write, with its cell in each row.
 data Column = Column
     { clName :: !Text
     , clCells :: !(NonEmpty Text)
@@ -402,7 +417,7 @@ data Written = Written
     { wrLine :: !Object
     , wrOwn :: ![Column]
     -- ^ In the table of the processes,
-    , wrShared :: ![(Text, Text)]
+    , wrShared :: ![Column]
     -- ^ and in the one of what holds for all.
     , wrSources :: ![Source]
     }
@@ -476,13 +491,13 @@ filesOf places family members = evalState (assembled <$> naming) (S.fromList [fm
             [ (FileName (fmName family <> ".toml"), AsSaid recipe)
             , (FileName (fmName family <> ".csv"), table (Column (fmName family) ((\(RowKey key) -> key) <$> fmKeys family) : columns))
             ]
-                <> [(FileName (fmCommon family <> ".csv"), table [Column name (NE.singleton cell) | (name, cell) <- common]) | not (null common)]
+                <> [(FileName (fmCommon family <> ".csv"), table common) | not (null common)]
                 <> catMaybes [suppliers, flows, sources]
       where
         columns :: [Column]
         columns = mapMaybe syColumn (place : process : made : description <> map enSaid entries) <> concatMap wrOwn lines'
 
-        common :: [(Text, Text)]
+        common :: [Column]
         common = concatMap wrShared lines'
 
         recipe :: Object
@@ -559,7 +574,7 @@ laneIn family name lane keys = do
         Written
             { wrLine = KM.fromList ["line" .= name, K.fromText role .= (if sameKey then fmCommon family <> "." <> target else target), "amount" .= maybe (toJSON (lnAmount line)) toJSON amount, "unit" .= lnUnit line]
             , wrOwn = [Column target (fromMaybe absent <$> keys) | not sameKey] <> [Column column (formatPlain <$> amounts) | Just column <- [amount]]
-            , wrShared = [(target, key) | sameKey, Just key <- [asum keys]]
+            , wrShared = [Column target (NE.singleton key) | sameKey, Just key <- [asum keys]]
             , wrSources = case comments of
                 Alike said -> [Source (if sameKey then fmCommon family else fmName family) Nothing target text | text <- said]
                 Apart -> [Source (fmName family) (Just key) column text | Just column <- [amount], (key, Just one) <- zip (toList (fmKeys family)) (toList (laEach lane)), text <- lnSaid one]
@@ -659,8 +674,8 @@ data NewRow = Selling ![Text] | Flowing ![Text]
 -- ---------------------------------------------------------------------------
 
 -- | A process as the files state it, refused when they would make it under other texts.
-carriedBy :: RecipeBook -> Family -> (RowKey, Member) -> Checked Activity
-carriedBy book family (key, member) = case M.lookup (Variant (RecipeName (fmName family)) key) (described book) of
+carriedBy :: RecipeBook -> Family -> RowKey -> Member -> Checked Activity
+carriedBy book family key member = case M.lookup (Variant (RecipeName (fmName family)) key) (described book) of
     Just (Right said)
         | (ptName (dsTexts said), ptPlace (dsTexts said), dsProduct said) == (activityName act, activityLocation act, pmName (mbProduct member)) ->
             pure (buildActivity (dsTexts said) (dsUnit said) [commented (NE.nonEmpty (lnSaid line)) (lnExchange line) | line <- mbLines member])

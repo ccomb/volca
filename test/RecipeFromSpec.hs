@@ -142,6 +142,14 @@ namesSpec = describe "the names they are given" $ do
                     (T.takeWhile (/= '\n') <$> M.lookup "boiler.csv" texts) `shouldBe` Just ("boiler,place," <> column)
                     unmoved manager refs
 
+    it "stay apart from the function that adds lines up" $
+        withEmptyModel $ \manager -> do
+            handWritten manager [(boiler "gas" "IN" [input heatRef 1]){aaName = "Total"}]
+            let refs = [ProcessRef (authoredActivityUUID "Total" "IN") (authoredProductUUID "steam" "kg")]
+            texts <- proposedTexts manager refs
+            M.lookup "total_2.csv" texts `shouldBe` Just "total_2,place\nIN,IN\n"
+            unmoved manager refs
+
     it "stay apart from one another when only a capital tells them apart" $
         withSold "Heat" $ \manager -> do
             handWritten manager [boiler "gas" "IN" [input heatRef 1, input diggerRef 1], boiler "oil" "IN" [input heatRef 2, input diggerRef 2]]

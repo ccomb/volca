@@ -264,7 +264,7 @@ movingIn db asked = Moving <$> (M.fromList . map (\one -> (bhProcess one, bhActi
             Just (Left (why :| _)) -> refusedTo "keep" named (blockingText why)
             Nothing -> refusedTo "keep" named "the model does not describe it any more"
 
--- | A process of this database that its author wrote here, for a variant to make from now on.
+-- | A process with its lines, for a variant to make: one that a person wrote in this database, or any of another one.
 data ByHand = ByHand
     { bhProcess :: !ProcessRef
     , bhActivity :: !Activity
