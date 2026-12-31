@@ -110,6 +110,7 @@ filesSpec = describe "the files that make given processes" $ do
             before <- heldModel manager
             texts <- proposedTexts manager refs
             forM_ (M.elems texts) (`shouldNotSatisfy` ("urea" `T.isInfixOf`))
+            unmoved manager refs
             takenOver manager refs
             after <- heldModel manager
             map (`boughtBy` after) refs `shouldBe` map (filter ((/= Just (prActivity ureaRef)) . fst) . (`boughtBy` before)) refs

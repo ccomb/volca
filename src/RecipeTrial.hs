@@ -227,7 +227,9 @@ movedBetween units dependents before after = S.unions (map reaching [before, aft
         consumers :: IM.IntMap [Int]
         consumers = IM.fromListWith (<>) [(fromIntegral row, [fromIntegral column]) | SparseTriple row column _ <- VU.toList (dbTechnosphereTriples db)]
 
--- | What a process is computed from: its place, and how much it takes of each thing, whatever is said about its lines.
+{- | What a process is computed from: its place, and how much it takes of each thing,
+whatever is said about its lines. What it takes none of is not there.
+-}
 data Written = Written
     { wnPlace :: !Text
     , wnTakes :: !(Map Takes Double)
@@ -238,7 +240,7 @@ writtenIn :: UnitConfig -> Set ProcessRef -> Database -> Map ProcessRef Written
 writtenIn units refs db = M.fromList [(ref, written ref act) | ref <- S.toList refs, Just act <- [getActivity db =<< processOf db ref]]
   where
     written :: ProcessRef -> Activity -> Written
-    written ref act = Written{wnPlace = activityLocation act, wnTakes = M.fromListWith (+) [(ltTakes one, ltAmount one) | one <- map (taken ref) (exchanges act)]}
+    written ref act = Written{wnPlace = activityLocation act, wnTakes = M.filter (/= 0) (M.fromListWith (+) [(ltTakes one, ltAmount one) | one <- map (taken ref) (exchanges act)])}
 
     taken :: ProcessRef -> Exchange -> LineTaken
     taken = takenIn units db
