@@ -142,22 +142,25 @@ recipes = describe "RecipeFile recipes" $ do
             let (kept, changed') = (lineNamed "electricity" "IN organic" before, lineNamed "electricity" "IN organic" recipe)
             fmap rlTarget changed' `shouldBe` Just (Buys AsInput (FromSupplier (ByKey "grid_tr")))
             (rlAmount <$> changed', rlUnit <$> changed') `shouldBe` (rlAmount <$> kept, rlUnit <$> kept)
-            map fst (linesFor recipe "TR conventional") `shouldBe` rcLines before
+            map vlLine (linesFor recipe "TR conventional") `shouldBe` rcLines before
 
         it "takes a line out, and adds one, for its variant alone" $ do
             removed <- ginningWith ["line = \"lpg\"", "remove = true"]
-            map (rlName . fst) (linesFor removed "IN organic") `shouldBe` ["seed_cotton", "electricity", "lorry"]
+            map (rlName . vlLine) (linesFor removed "IN organic") `shouldBe` ["seed_cotton", "electricity", "lorry"]
             added <- ginningWith ["line = \"train\"", "add = { kind = \"input\", supplier = \"lorry\", amount = \"0.02 * fibre_share\", unit = \"t*km\" }"]
-            map (rlName . fst) (linesFor added "IN organic") `shouldBe` ["seed_cotton", "electricity", "lpg", "lorry", "train"]
-            map (rlName . fst) (linesFor added "TR conventional") `shouldBe` ["seed_cotton", "electricity", "lpg", "lorry"]
+            map (rlName . vlLine) (linesFor added "IN organic") `shouldBe` ["seed_cotton", "electricity", "lpg", "lorry", "train"]
+            map (rlName . vlLine) (linesFor added "TR conventional") `shouldBe` ["seed_cotton", "electricity", "lpg", "lorry"]
 
         it "is given with the line it made, and with its reason" $ do
             recipe <- ginningWith ["line = \"electricity\"", "replace = { amount = 2 }"]
-            [(rlName line, cellReasonText (exReason why)) | (line, Just why) <- linesFor recipe "IN organic"] `shouldBe` [("electricity", "Told by the mill")]
+            [(rlName line, cellReasonText (exReason why)) | VariantLine line (Just why) <- linesFor recipe "IN organic"] `shouldBe` [("electricity", "Told by the mill")]
 
         it "can be made to several lines of one variant, and to one line of several" $
             faults (excepting "ginning.toml" "IN organic" ["line = \"lpg\"", "remove = true"] (excepting "ginning.toml" "TR conventional" ["line = \"lpg\"", "remove = true"] (excepting "ginning.toml" "IN organic" ["line = \"lorry\"", "remove = true"] chainFiles)))
                 `shouldBe` []
+
+        it "is not blamed for what is wrong in the line it changes" $
+            faults (misspelt (except ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"])) `shouldBe` faults (misspelt chainFiles)
 
         for_ refusedExceptions $ \(files, why) ->
             it ("is refused: " <> T.unpack why) $ faults files `shouldBe` [why]
@@ -178,7 +181,10 @@ recipes = describe "RecipeFile recipes" $ do
         maybe (fail "no ginning") pure (M.lookup "ginning" (shRecipes (bookSheets book)))
 
     lineNamed :: LineName -> RowKey -> Recipe -> Maybe RecipeLine
-    lineNamed name variant recipe = lookup name [(rlName line, line) | (line, _) <- linesFor recipe variant]
+    lineNamed name variant recipe = lookup name [(rlName line, line) | line <- map vlLine (linesFor recipe variant)]
+
+    misspelt :: M.Map FileName Text -> M.Map FileName Text
+    misspelt = changed "ginning.toml" "elec_ginning" "elec_gining"
 
     except :: [Text] -> M.Map FileName Text
     except said = excepting "ginning.toml" "IN organic" said chainFiles

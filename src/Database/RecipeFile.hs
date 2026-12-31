@@ -54,7 +54,9 @@ module Database.RecipeFile (
     Check (..),
     Exception (..),
     ExceptionForm (..),
+    VariantLine (..),
     linesFor,
+    writtenAt,
     acceptedFor,
     isAccepted,
     EntryTemplate (..),
@@ -105,7 +107,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (fold)
 import Data.Functor.Contravariant (contramap)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (find, mapAccumL, sort, sortOn)
+import Data.List (find, mapAccumL, sort, sortOn, (\\))
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
@@ -281,6 +283,7 @@ data Problem = Problem
     { pbFile :: !FileName
     , pbSaid :: !Text
     }
+    deriving (Eq)
 
 type Checked = Validation (NonEmpty Problem)
 
@@ -605,19 +608,32 @@ data ExceptionForm
       Accepts !Text !Double
     deriving (Eq, Show)
 
--- | The lines of a recipe for one variant, each with the exception that made it.
-linesFor :: Recipe -> RowKey -> [(RecipeLine, Maybe Exception)]
-linesFor recipe variant = concatMap kept (rcLines recipe) <> [(line, Just one) | one@Exception{exForm = Adds line} <- own]
+-- | A line as it is for one variant, with the exception that made it so.
+data VariantLine = VariantLine
+    { vlLine :: !RecipeLine
+    , vlException :: !(Maybe Exception)
+    }
+    deriving (Eq, Show)
+
+-- | Where a line is written, as its faults say it.
+writtenAt :: VariantLine -> Text
+writtenAt one = maybe ("line " <> lineText (rlName (vlLine one))) exceptionPlace (vlException one)
+
+exceptionPlace :: Exception -> Text
+exceptionPlace one = "exception " <> rowText (exVariant one) <> ", " <> exceptionSubject (exForm one)
+
+linesFor :: Recipe -> RowKey -> [VariantLine]
+linesFor recipe variant = concatMap kept (rcLines recipe) <> [VariantLine line (Just one) | one@Exception{exForm = Adds line} <- own]
   where
     own :: [Exception]
     own = filter ((== variant) . exVariant) (rcExceptions recipe)
 
-    kept :: RecipeLine -> [(RecipeLine, Maybe Exception)]
-    kept line = fromMaybe [(line, Nothing)] (listToMaybe (mapMaybe (excepted (rlName line)) own))
+    kept :: RecipeLine -> [VariantLine]
+    kept line = fromMaybe [VariantLine line Nothing] (listToMaybe (mapMaybe (excepted (rlName line)) own))
 
-    excepted :: LineName -> Exception -> Maybe [(RecipeLine, Maybe Exception)]
+    excepted :: LineName -> Exception -> Maybe [VariantLine]
     excepted name one = case exForm one of
-        Replaces line | rlName line == name -> Just [(line, Just one)]
+        Replaces line | rlName line == name -> Just [VariantLine line (Just one)]
         Removes line | line == name -> Just []
         Replaces _ -> Nothing
         Removes _ -> Nothing
@@ -748,7 +764,7 @@ recipeOf name part =
     -- Read once the lines are, since an exception says only what it changes of one.
     excepted :: Recipe -> Checked Recipe
     excepted made =
-        partsOf exceptionPlace "exceptions" (exceptionOf made) `andThen` \found ->
+        partsOf calledException "exceptions" (exceptionOf made) `andThen` \found ->
             refusing [inFile file ("two exceptions are made for " <> variant <> " to the " <> what) | (RowKey variant, what) <- repeated [(exVariant one, changes (exForm one)) | one <- found]] made{rcExceptions = found}
 
     changes :: ExceptionForm -> Text
@@ -787,8 +803,8 @@ recipeOf name part =
     calledBy :: Text -> TOML.Table -> Maybe Text
     calledBy naming = fmap ((naming <> " ") <>) . textIn naming
 
-    exceptionPlace :: TOML.Table -> Maybe Text
-    exceptionPlace table = (\variant -> "exception " <> variant <> foldMap (", " <>) (textIn "line" table <|> textIn "check" table)) <$> textIn "variant" table
+    calledException :: TOML.Table -> Maybe Text
+    calledException table = (\variant -> "exception " <> variant <> foldMap (", " <>) (textIn "line" table <|> textIn "check" table)) <$> textIn "variant" table
 
     textIn :: Text -> TOML.Table -> Maybe Text
     textIn key = M.lookup key >=> either (const Nothing) Just . textValue
@@ -875,31 +891,51 @@ added name part =
     needed textValue "kind" part `andThen` \kind -> case find ((== kind) . lkOne) lineKinds of
         Nothing -> failure (ptSays part ("kind is " <> kind <> ": write input, waste, emission or resource"))
         Just found ->
-            let (key, target) = lkByKey found
-             in onlyKeys ["kind", key, "amount", "unit"] part
-                    *> ((\reached amount unit -> RecipeLine{rlName = name, rlForEach = Nothing, rlTarget = reached, rlAmount = amount, rlUnit = unit}) . target <$> needed textValue key part <*> needed formulaValue "amount" part <*> needed textValue "unit" part)
+            onlyKeys ["kind", lkNamedBy found, "amount", "unit"] part
+                *> ((\reached amount unit -> RecipeLine{rlName = name, rlForEach = Nothing, rlTarget = reached, rlAmount = amount, rlUnit = unit}) . lkNamed found <$> needed textValue (lkNamedBy found) part <*> needed formulaValue "amount" part <*> needed textValue "unit" part)
 
--- | A kind of line: the array that holds it, the keys it alone has, and what they say it reaches.
+-- | A kind of line: what one is called, the keys it alone has, and what they say it reaches.
 data LineKind = LineKind
-    { lkArray :: !Text
-    , lkOne :: !Text
-    -- ^ What an exception calls one line of it.
+    { lkOne :: !Text
     , lkKeys :: ![Text]
     , lkTarget :: Part -> Checked LineTarget
-    , lkByKey :: !(Text, Text -> LineTarget)
-    -- ^ What an exception names it by, and what the line then reaches.
+    , lkNamedBy :: !Text
+    -- ^ What an exception names by its key,
+    , lkNamed :: Text -> LineTarget
+    -- ^ and what the line then reaches.
     }
 
 lineKinds :: [LineKind]
 lineKinds =
-    [ LineKind "inputs" "input" ["supplier", "recipe", "variant"] (fmap (Buys AsInput) . providerOf) ("supplier", bought AsInput)
-    , LineKind "wastes" "waste" ["supplier", "recipe", "variant"] (fmap (Buys AsWaste) . providerOf) ("supplier", bought AsWaste)
-    , LineKind "emissions" "emission" ["flow"] (fmap (Emits . InCell) . needed cellValue "flow") ("flow", Emits . ByKey . FlowKey)
-    , LineKind "resources" "resource" ["flow"] (fmap (Draws . InCell) . needed cellValue "flow") ("flow", Draws . ByKey . FlowKey)
+    [ bought "input" AsInput
+    , bought "waste" AsWaste
+    , ofNature "emission" Emits
+    , ofNature "resource" Draws
     ]
   where
-    bought :: Taken -> Text -> LineTarget
-    bought taken = Buys taken . FromSupplier . ByKey . SupplierKey
+    bought :: Text -> Taken -> LineKind
+    bought one taken =
+        LineKind
+            { lkOne = one
+            , lkKeys = ["supplier", "recipe", "variant"]
+            , lkTarget = fmap (Buys taken) . providerOf
+            , lkNamedBy = "supplier"
+            , lkNamed = Buys taken . FromSupplier . ByKey . SupplierKey
+            }
+
+    ofNature :: Text -> (NamedRow FlowKey -> LineTarget) -> LineKind
+    ofNature one way =
+        LineKind
+            { lkOne = one
+            , lkKeys = ["flow"]
+            , lkTarget = fmap (way . InCell) . needed cellValue "flow"
+            , lkNamedBy = "flow"
+            , lkNamed = way . ByKey . FlowKey
+            }
+
+-- | The array of a recipe that holds the lines of a kind.
+lkArray :: LineKind -> Text
+lkArray kind = lkOne kind <> "s"
 
 lineOf :: LineKind -> Part -> Checked RecipeLine
 lineOf kind part =
@@ -1398,16 +1434,20 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
     check :: Check -> Survey
     check one = foldMap (formulaOver (inFileAt file ("check " <> ckKey one)) [variants]) [ckLeft one, ckRight one]
 
+    -- What is wrong in the line it changes is said of that line.
     exception :: Set RowKey -> Exception -> Survey
     exception rows one =
         foldMap wrong [says (csvName variants <> " has no row " <> rowText (exVariant one)) | exVariant one `S.notMember` rows]
-            <> foldMap (lineSaid says) (lineMade (exForm one))
+            <> foldMap made (lineMade (exForm one))
       where
         says :: Text -> Problem
-        says = inFileAt file ("exception " <> rowText (exVariant one) <> ", " <> exceptionSubject (exForm one))
+        says = inFileAt file (exceptionPlace one)
+
+        made :: RecipeLine -> Survey
+        made new = (lineSaid says new){svProblems = svProblems (lineSaid says new) \\ foldMap (svProblems . lineSaid says) (find ((== rlName new) . rlName) (rcLines recipe))}
 
     line :: RecipeLine -> Survey
-    line one = lineSaid (inFileAt file ("line " <> lineText (rlName one))) one
+    line one = lineSaid (inFileAt file (writtenAt (VariantLine one Nothing))) one
 
     lineSaid :: (Text -> Problem) -> RecipeLine -> Survey
     lineSaid says one = case rlForEach one of

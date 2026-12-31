@@ -449,16 +449,19 @@ data Counted = Counted
     , coSources :: ![Text]
     }
 
-given :: Context -> RecipeName -> RecipeLine -> Scope -> Known Given
-given context recipe line scope =
+given :: Context -> RecipeName -> VariantLine -> Scope -> Known Given
+given context recipe written scope =
     ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((sources, (reached, stated)), unit) ->
         Given line stated <$> traverse (counted sources stated unit) reached
   where
+    line :: RecipeLine
+    line = vlLine written
+
     units :: UnitTable
     units = vcUnits (cxVocabulary context)
 
     said :: Text -> Text
-    said = let LineName name = rlName line in saidAt recipe ("line " <> name)
+    said = saidAt recipe (writtenAt written)
 
     amount :: Sourced Double
     amount = finite (said "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
@@ -598,13 +601,13 @@ work context variant asked = case M.lookup variant (ixVariants model) of
 
         problems :: [NonEmpty Blocking]
         gives :: [Given]
-        (problems, gives) = partitionEithers [toEither (given context name line at) | (line, _) <- own, at <- maybe [scope] (within model scope) (rlForEach line)]
+        (problems, gives) = partitionEithers [toEither (given context name line at) | line <- own, at <- maybe [scope] (within model scope) (rlForEach (vlLine line))]
 
-        own :: [(RecipeLine, Maybe Exception)]
+        own :: [VariantLine]
         own = linesFor recipe (vrKey variant)
 
         addedLines :: [LineName]
-        addedLines = [rlName line | (_, Just Exception{exForm = Adds line}) <- own]
+        addedLines = [rlName line | VariantLine{vlException = Just Exception{exForm = Adds line}} <- own]
 
         takenBy :: [(LineName, Meeting)]
         takenBy = [(rlName (gvLine one), meeting (coReached reached)) | one@Given{gvCounts = Right reached} <- gives]

@@ -266,6 +266,12 @@ spec = describe "Recipe" $ do
             made <- generated (except ["line = \"rail\"", "add = { kind = \"input\", supplier = \"lorry\", amount = 1, unit = \"t*km\" }"])
             gnTwice made `shouldBe` [Twice{twVariant = ginningIn, twAdded = "rail", twLine = "lorry"}]
 
+        it "is named, and not the line of the recipe, by what goes wrong in the line it makes" $ do
+            replaced <- generated (except ["line = \"lorry\"", "replace = { unit = \"kWh\" }"])
+            blockedBy ginningIn replaced `shouldBe` ["ginning.toml, exception IN organic, lorry: kWh does not convert to t*km, the unit of lorry"]
+            added <- generated (except ["line = \"manure\"", "add = { kind = \"input\", supplier = \"compost\", amount = 3, unit = \"MJ\" }"])
+            blockedBy ginningIn added `shouldBe` ["ginning.toml, exception IN organic, manure: MJ does not convert to kg, the unit of compost"]
+
     describe "a check" $ do
         it "passes on the value an exception accepts, and fails again once it moves away" $ do
             let accepting value = excepting "farm.toml" "IN organic" ["check = \"mass\"", "accept = " <> value] (mass "fibre + seed" "60")
