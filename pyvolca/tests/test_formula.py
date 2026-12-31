@@ -294,3 +294,16 @@ def test_scenarios_need_revision_75(mocked_client):
         client.save_scenario("x", [ParameterValue("salt_kg", 1)])
     session.get.assert_not_called()
     session.put.assert_not_called()
+
+
+def test_get_recipe_sheet_sends_nothing_for_the_model_as_it_is(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 170
+    session.post.return_value = make_response({"says": {}, "variants": [], "choices": [], "refusals": []})
+    assert client.get_recipe_sheet(recipe="bakery")["variants"] == []
+    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/recipes/sheet"
+    assert session.post.call_args[1]["json"] == {"files": {}, "recipe": "bakery"}
+    client._server_wire = 169
+    with pytest.raises(VolcaError, match="wire revision >= 170"):
+        client.get_recipe_sheet()

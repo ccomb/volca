@@ -82,6 +82,7 @@ module Database.Edit (
     refusalMessage,
     databaseHistory,
     databaseRecipes,
+    recipesSheet,
     databaseProvenance,
 ) where
 
@@ -205,7 +206,7 @@ import Database.Manager (
  )
 import Database.Rebuild (Transfer, processKey, resolveProcess)
 import Database.RecipeFile (Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
-import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), WriteContext (..), planRecipes, readRecipes)
+import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), Sheet, WriteContext (..), planRecipes, readRecipes, sheetOf)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -1226,6 +1227,13 @@ writeRecipes manager dbName origin sent =
 databaseRecipes :: DatabaseManager -> Text -> IO (Either WriteRefusal RecipesReport)
 databaseRecipes manager dbName =
     getDatabase manager dbName >>= maybe (pure (Left (NotLoaded dbName))) (fmap (Right . readRecipes) . writeContext manager . ldDatabase)
+
+-- | The model a database would keep with these files, line by line. Nothing is written.
+recipesSheet :: DatabaseManager -> Text -> RecipesAsked -> IO (Either WriteRefusal Sheet)
+recipesSheet manager dbName asked =
+    getDatabase manager dbName >>= \case
+        Nothing -> pure (Left (NotLoaded dbName))
+        Just loaded -> first (Malformed . NE.toList) . (`sheetOf` asked) <$> writeContext manager (ldDatabase loaded)
 
 -- | What a model written in this database can buy from: itself, and those of the loaded databases it draws suppliers from.
 writeContext :: DatabaseManager -> Database -> IO WriteContext

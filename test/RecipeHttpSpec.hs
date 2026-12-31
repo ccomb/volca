@@ -13,7 +13,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -23,7 +23,7 @@ import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
 import qualified API.Resources as R
-import API.Types (ReachedKind (..))
+import API.Types (ReachedKind (..), RecipeLineAPI (..), SheetLineAPI (..), SheetVariantAPI (..))
 import ActivityWriteHandlerSpec (sent, sentAsking)
 import App.Env (AppEnv (..))
 import Config (DatabaseConfig (..), HostingConfig (..))
@@ -83,6 +83,36 @@ spec = describe "a process model over HTTP" $ do
             (status, answer) <- posting manager (saying (map (<> ["9"]) cells))
             (status, "place.csv: " `T.isInfixOf` body answer) `shouldBe` (400, True)
             fst <$> posting manager ["files" .= object ["place.csv" .= (3 :: Int)]] `shouldReturn` 400
+
+    it "gives every line of files that are not written, and writes nothing" $
+        withEmptyModel $ \manager -> do
+            before <- history manager
+            (status, answer) <- sheeting manager (files sentFiles)
+            let field name = KM.lookup name =<< decode answer :: Maybe Value
+            (status, field "choices", field "refusals") `shouldBe` (200, Just (toJSON ([] :: [Value])), Just (toJSON ([] :: [Value])))
+            history manager `shouldReturn` before
+            _ <- posting manager (files sentFiles)
+            written <- history manager
+            fst <$> posting manager ["files" .= field "says"] `shouldReturn` 200
+            history manager `shouldReturn` written
+            told <- calling manager Nothing "get_recipe_sheet" ["files" .= object [], "recipe" .= ("ginning" :: Text)]
+            fmap (map lineStates) (parseMaybe parseJSON =<< KM.lookup "variants" told)
+                `shouldBe` Just [("IN organic", True, ["seed_cotton", "electricity", "lpg", "lorry"], []), ("TR conventional", False, ["seed_cotton", "electricity", "lorry"], ["lpg"])]
+            fst <$> sheeting manager ["files" .= object [], "recipe" .= ("spinning" :: Text)] `shouldReturn` 400
+
+    it "takes back what a file says with one process set apart, and keeps the rest of its text" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            says <- KM.lookup "says" <$> calling manager Nothing "get_recipe_sheet" ["files" .= object []]
+            let apartOne = KM.insert "exceptions" (toJSON [object ["variant" .= ("IN organic" :: Text), "line" .= ("lorry" :: Text), "replace" .= object ["amount" .= (0.5 :: Double)], "reason" .= ("The gin is on the farm" :: Text)]])
+                asked = case says of
+                    Just (Object each) | Just (Object ginning) <- KM.lookup "ginning.toml" each -> object ["ginning.toml" .= apartOne ginning]
+                    _ -> Null
+            fst <$> posting manager ["files" .= asked] `shouldReturn` 200
+            (_, kept) <- reading manager "model"
+            let text = parseMaybe parseJSON =<< KM.lookup "files" =<< decode kept :: Maybe (M.Map Text Text)
+            (T.stripPrefix (M.findWithDefault "" "ginning.toml" chainFiles) =<< M.lookup "ginning.toml" =<< text)
+                `shouldBe` Just "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lorry\"\nreplace = { amount = 0.5 }\nreason = \"The gin is on the farm\"\n"
 
     it "is refused in a file whose name leads elsewhere, and in a request that holds no file or misspells one" $
         withEmptyModel $ \manager -> do
@@ -400,6 +430,13 @@ spec = describe "a process model over HTTP" $ do
         (status, answer) <- sent (envOf manager) "GET" [name, "activity", processRefText ref] Null
         status `shouldBe` 200
         pure (KM.lookup "madeBy" =<< parseMaybe parseJSON =<< KM.lookup "activity" =<< decode answer)
+
+    sheeting :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
+    sheeting manager = sent (envOf manager) "POST" ["model", "recipes", "sheet"] . object
+
+    -- A variant, whether it is made, the lines that give something, and those that wait.
+    lineStates :: SheetVariantAPI -> (Text, Bool, [Text], [Text])
+    lineStates one = (shvVariant one, shvMade one, [shlLine line | line <- shvLines one, Just given <- [shlGiven line], isJust (liaReaches given)], [shlLine line | line <- shvLines one, not (null (shlWaits line))])
 
     explaining :: DatabaseManager -> Text -> IO (Int, BL.ByteString)
     explaining manager = explainingIn manager "model"

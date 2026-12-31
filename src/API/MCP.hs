@@ -66,7 +66,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, askedSheet, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses, briefTrial)
 import API.MCP.CategoryName (categoryNamed)
@@ -75,7 +75,7 @@ import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHint
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, databaseNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, namesScoringTotal, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
-import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), MadeInput (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ProcessChange (..), ProductInput (..), ProductsInput (..), RecipesTryRequest (..), ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, madeOne, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toFactorEdit, toFlowEdits, toParameterEdits, toProcessChangeTyped, toScoringEdit)
+import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), MadeInput (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ProcessChange (..), ProductInput (..), ProductsInput (..), RecipesSheetRequest (..), RecipesTryRequest (..), ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, madeOne, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toFactorEdit, toFlowEdits, toParameterEdits, toProcessChangeTyped, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
 import Control.Monad (forM, forM_, join, mfilter, void, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
@@ -1800,6 +1800,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.GetRecipes -> callGetRecipes dbManager rid args
     R.GetRecipeLines -> withDb dbManager rid args $ callGetRecipeLines dbManager rid args
     R.TryRecipes -> callTryRecipes dbManager mHosting rid args
+    R.GetRecipeSheet -> callGetRecipeSheet dbManager rid args
     R.WriteRecipes -> callWriteRecipes dbManager origin mBaseUrl rid args
     R.ListScenarios -> callScenarios dbManager rid args (\_ -> pure ())
     R.SaveScenario -> callScenarios dbManager rid args $ \dbName -> do
@@ -3416,6 +3417,16 @@ callTryRecipes dbManager mHosting rid args = runTool rid $ do
     brief <- except (briefAsked args)
     told <- ExceptT (first batchErrorMsg <$> BI.runRecipeTrial dbManager mHosting dbName RecipesTryRequest{rtqFiles = files, rtqTakeOver = Just takeOver, rtqKeep = Just keep, rtqCollection = collection})
     return $ toolSuccessJson rid (if brief then briefTrial told else toJSON told)
+
+callGetRecipeSheet :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
+callGetRecipeSheet dbManager rid args = runTool rid $ do
+    dbName <- except (requireText "database" args)
+    files <- except (filesOf args)
+    takeOver <- except (parseArrayArg "take_over" Nothing args)
+    keep <- except (parseArrayArg "keep" Nothing args)
+    recipe <- except (optionalText "recipe" args)
+    told <- ExceptT (first refusalMessage <$> askedSheet dbManager dbName RecipesSheetRequest{rsqFiles = files, rsqTakeOver = Just takeOver, rsqKeep = Just keep, rsqRecipe = recipe})
+    return $ toolSuccessJson rid (toJSON told)
 
 -- | The files of a process model a tool was given.
 filesOf :: KeyMap Value -> Either Text (M.Map Text (Maybe FileSent))

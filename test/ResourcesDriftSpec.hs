@@ -81,6 +81,11 @@ knownDivergences :: [Divergence]
 knownDivergences =
     [ ("get_recipes", "database")
     , ("get_recipe_lines", "database")
+    , ("get_recipe_sheet", "database")
+    , ("get_recipe_sheet", "files")
+    , ("get_recipe_sheet", "keep")
+    , ("get_recipe_sheet", "recipe")
+    , ("get_recipe_sheet", "take_over")
     , ("try_recipes", "collection")
     , ("try_recipes", "database")
     , ("try_recipes", "files")

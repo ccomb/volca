@@ -22,10 +22,10 @@ import qualified Data.Text as T
 import Servant (errHTTPCode, runHandler)
 import Test.Hspec
 
-import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, writeRecipesHandler)
+import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, sheetOfRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
 import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFormulaCheck, tryRecipesH)
-import API.Types (FormulaCheckRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
+import API.Types (FormulaCheckRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Database.Manager (DatabaseManager, addDatabase)
@@ -140,8 +140,8 @@ spec = do
 
         it "refuses to read or write the process model, both giving its files" $ do
             manager <- managerUnder inventoryKept
-            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" []]
-            map errorText replies `shouldBe` replicate 3 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
+            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" [], callOn manager "get_recipe_sheet" [("files", Object mempty)]]
+            map errorText replies `shouldBe` replicate 4 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
 
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept
@@ -198,6 +198,7 @@ spec = do
             statusOf manager (getRecipeLines "sample" productD) `shouldReturn` Just 403
             statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing Nothing Nothing)) `shouldReturn` Just 403
             statusOf manager (tryRecipesH "sample" (RecipesTryRequest M.empty Nothing Nothing collectionName)) `shouldReturn` Just 403
+            statusOf manager (sheetOfRecipesHandler "sample" (RecipesSheetRequest M.empty Nothing Nothing Nothing)) `shouldReturn` Just 403
 
         it "refuses a comparison whose other database keeps its inventory" $ do
             manager <- managerUnder LicenceUnstated

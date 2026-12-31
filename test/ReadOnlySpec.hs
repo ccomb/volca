@@ -346,6 +346,7 @@ spec = do
             names (ReadOnly True) `shouldContain` ["get_recipes"]
             names (ReadOnly True) `shouldContain` ["get_recipe_lines"]
             names (ReadOnly True) `shouldContain` ["try_recipes"]
+            names (ReadOnly True) `shouldContain` ["get_recipe_sheet"]
             names (ReadOnly False) `shouldContain` ["load_database"]
             names (ReadOnly False) `shouldContain` ["write_recipes"]
 

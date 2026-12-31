@@ -168,6 +168,7 @@ data Resource
     | GetRecipes
     | GetRecipeLines
     | TryRecipes
+    | GetRecipeSheet
     | WriteRecipes
     | ListScenarios
     | SaveScenario
@@ -294,6 +295,7 @@ resourceMutates r = case r of
     GetRecipes -> False
     GetRecipeLines -> False
     TryRecipes -> False
+    GetRecipeSheet -> False
     WriteRecipes -> True
     ListScenarios -> False
     SaveScenario -> True
@@ -397,6 +399,7 @@ resourceNeeds r = case r of
     GetRecipes -> Just ReadInventory
     GetRecipeLines -> Just ReadInventory
     TryRecipes -> Just ReadInventory
+    GetRecipeSheet -> Just ReadInventory
     WriteRecipes -> Just ReadInventory
     -- Values a caller chose, never the database's.
     ListScenarios -> Nothing
@@ -483,6 +486,7 @@ resourceUsage r = case r of
     GetRecipes -> Nothing
     GetRecipeLines -> Just Reading
     TryRecipes -> Nothing
+    GetRecipeSheet -> Nothing
     WriteRecipes -> Nothing
     ListScenarios -> Nothing
     SaveScenario -> Nothing
@@ -587,6 +591,7 @@ apiPath r = case r of
     GetRecipes -> Just (GET, ["db", "{dbName}", "recipes"])
     GetRecipeLines -> Just (GET, ["db", "{dbName}", "recipes", "lines"])
     TryRecipes -> Just (POST, ["db", "{dbName}", "recipes", "try"])
+    GetRecipeSheet -> Just (POST, ["db", "{dbName}", "recipes", "sheet"])
     WriteRecipes -> Just (POST, ["db", "{dbName}", "recipes"])
     ListScenarios -> Just (GET, ["db", "{dbName}", "scenarios"])
     SaveScenario -> Just (PUT, ["db", "{dbName}", "scenarios", "{name}"])
@@ -681,6 +686,7 @@ mcpName r = case r of
     GetRecipes -> "get_recipes"
     GetRecipeLines -> "get_recipe_lines"
     TryRecipes -> "try_recipes"
+    GetRecipeSheet -> "get_recipe_sheet"
     WriteRecipes -> "write_recipes"
     ListScenarios -> "list_scenarios"
     SaveScenario -> "save_scenario"
@@ -1453,6 +1459,15 @@ description r = case r of
         \would keep one process from being made; unchanged, how many do not move; \
         \consumers, the processes written by hand that buy from one of these; write, \
         \what the write would answer. Nothing is kept: write_recipes writes it."
+    GetRecipeSheet ->
+        "A process model line by line, as files that are not written would make it: \
+        \every line of every process, computed, or with what it waits for. {} gives \
+        \the model the database holds. Answer: says, each file as what it says, a \
+        \form write_recipes takes back; variants, each with the process it makes, \
+        \made (in the database today), waits and lines; choices, the suppliers that \
+        \no process or several answer, with those to choose from: write its id in \
+        \suppliers.csv; refusals, what would refuse the write. try_recipes gives the \
+        \scores."
     WriteRecipes ->
         T.concat
             [ "LCA / ACV: make a family of processes from a table: one recipe, one \
@@ -2284,6 +2299,13 @@ params r = case r of
         , pKeep
         , Param "collection" "string" Required "The method collection to score with (list_methods names them)."
         , pVerbose "the scores by impact category, and only the lines that differ. The whole record has every line of each process before and after, and for each score what its chain adds without its sign, a database whose detail is not shown counting as one process."
+        ]
+    GetRecipeSheet ->
+        [ pDatabase
+        , Param "files" "object" Required "The files as write_recipes would take them; {} for the model as it is."
+        , pTakeOver
+        , pKeep
+        , Param "recipe" "string" Optional "The variants of this recipe alone."
         ]
     WriteRecipes ->
         [ pDatabase
