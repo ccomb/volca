@@ -218,6 +218,13 @@ takeOverSpec = describe "take_over" $ do
             length (filter ((== Just (prActivity farmIn)) . statedSupplier) (inputsOf (ProcessRef (authoredActivityUUID "Weaving" "FR") (authoredProductUUID "Weaving" "kg")) live)) `shouldBe` 1
             reloaded manager >>= (`shouldBeAs` live)
 
+    it "says that the price and the masses its author gave of the product are not in the model" $
+        withEmptyModel $ \manager -> do
+            let weighed = (made "seed cotton" 1){apDryMass = Just (StatedAmount "kg" 0.9), apPrice = Just (AuthoredPrice{aqAmount = 2, aqCurrency = "EUR", aqPer = Nothing})}
+            handWritten manager [byHand{aaProducts = OneProduct weighed, aaDescription = []}]
+            told <- sending manager (filesAlone (M.map Just sentFiles)){raTakeOver = [processRefText farmIn]}
+            rtWarnings told `shouldBe` ["seed cotton production, IN organic (IN) is made by the model from now on, which does not state the price and the masses of its product and the comments of its lines it had"]
+
     it "refuses one that no variant makes, one already made, one of several products, and one that is not there" $
         withEmptyModel $ \manager -> do
             writes manager sentFiles

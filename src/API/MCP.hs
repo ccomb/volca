@@ -55,6 +55,8 @@ import Database.Journal (statedFrom)
 import Database.Line (isUsableAmount)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
+import Database.RecipeFile (FileName (..))
+import Database.RecipeWrite (RecipesAsked (..))
 import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveScenario)
 import qualified Impact
 import Impact.Ranking (Ranked (..), RowCut (..), rankRows, rowCut)
@@ -63,7 +65,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesAsked, recipesToAPI, writeReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses, briefTrial)
 import API.MCP.CategoryName (categoryNamed)
@@ -3419,7 +3421,7 @@ callWriteRecipes dbManager origin mBaseUrl rid args = runTool rid $ do
     takeOver <- except (parseArrayArg "take_over" Nothing args)
     keep <- except (parseArrayArg "keep" Nothing args)
     stated <- except (statedFrom <$> optionalText "note" args <*> optionalSource args)
-    told <- ExceptT (first refusalMessage <$> writeRecipes dbManager dbName origin RecipesSent{stStated = stated, stAsked = recipesAsked files (Just takeOver) (Just keep)})
+    told <- ExceptT (first refusalMessage <$> writeRecipes dbManager dbName origin RecipesSent{stStated = stated, stAsked = RecipesAsked{raFiles = M.mapKeysMonotonic FileName files, raTakeOver = takeOver, raKeep = keep}})
     return $ toolSuccessJson rid (processPages mBaseUrl dbName (overObject (KM.delete "files") (toJSON (recipesToAPI told))))
 
 callDatabaseHistory :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value

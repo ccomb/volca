@@ -38,7 +38,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isAscii, isControl)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers)
-import Data.Foldable (asum, toList, traverse_)
+import Data.Foldable (asum, fold, toList, traverse_)
 import Data.Indexing (groupInOrder)
 import Data.Int (Int32)
 import qualified Data.JournalFile as JournalFile (Source)
@@ -67,6 +67,8 @@ import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), DatabaseSetupInfo (..), LoadedDatabase (..), getDatabase, getMergedUnitConfig)
 import qualified Database.Manager as DM
 import Database.Quality (QualityOffender (..))
+import Database.RecipeFile (FileName (..))
+import Database.RecipeWrite (RecipesAsked (..))
 import Database.Requirements (ReleaseSubstitution)
 import Database.SystemModel (Traced (..), tracedRule)
 import Draw (Iteration (..), LineKey (..), Seed (..))
@@ -1836,7 +1838,7 @@ tryRecipesH dbName req = do
     let request =
             TrialAsked
                 { taDatabase = dbName
-                , taSent = DBHandlers.recipesAsked (rtqFiles req) (rtqTakeOver req) (rtqKeep req)
+                , taSent = RecipesAsked{raFiles = M.mapKeysMonotonic FileName (rtqFiles req), raTakeOver = fold (rtqTakeOver req), raKeep = fold (rtqKeep req)}
                 , taCollection = DM.CollectionName (rtqCollection req)
                 , taMethods = methods
                 , taLimit = \processes -> Config.scoringRefusal hosting processes Nothing

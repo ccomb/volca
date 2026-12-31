@@ -579,7 +579,8 @@ lostBetween before after =
         , ("parameters", not (M.null (activityParameters before)))
         ]
     ofLines =
-        [ ("comments of its lines", not (all (`elem` mapMaybe exchangeComment (exchanges after)) (mapMaybe exchangeComment (exchanges before))))
+        [ ("price and the masses of its product", any ((/= noProperties) . exchangeProperties) (exchanges before))
+        , ("comments of its lines", not (all (`elem` mapMaybe exchangeComment (exchanges after)) (mapMaybe exchangeComment (exchanges before))))
         , ("formulas of its lines", any (isJust . exchangeFormula) (exchanges before))
         , ("uncertainty of its lines", any uncertain (exchanges before))
         ]

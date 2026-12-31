@@ -49,7 +49,6 @@ module API.DatabaseHandlers (
     readRecipesHandler,
     writeRecipesHandler,
     recipesToAPI,
-    recipesAsked,
     flowsReportToAPI,
     databaseHistoryHandler,
     databaseHistoryToAPI,
@@ -1187,16 +1186,7 @@ writeRecipesHandler :: Text -> RecipesWriteRequest -> AppM RecipesAPI
 writeRecipesHandler dbName req = do
     guardMutation
     refuseUnlessGranted ReadInventory dbName
-    writeHandler (Right (rwqFiles req)) (statedFrom (rwqNote req) (rwqSource req)) (\manager origin stated files -> writeRecipes manager dbName origin RecipesSent{stStated = stated, stAsked = recipesAsked files (rwqTakeOver req) (rwqKeep req)}) recipesToAPI
-
-recipesAsked ::
-    M.Map Text (Maybe Text) ->
-    -- | The processes to take over
-    Maybe [Text] ->
-    -- | The processes to keep
-    Maybe [Text] ->
-    RecipesAsked
-recipesAsked files takeOver keep = RecipesAsked{raFiles = M.mapKeysMonotonic FileName files, raTakeOver = fold takeOver, raKeep = fold keep}
+    writeHandler (Right (rwqFiles req)) (statedFrom (rwqNote req) (rwqSource req)) (\manager origin stated files -> writeRecipes manager dbName origin RecipesSent{stStated = stated, stAsked = RecipesAsked{raFiles = M.mapKeysMonotonic FileName files, raTakeOver = fold (rwqTakeOver req), raKeep = fold (rwqKeep req)}}) recipesToAPI
 
 recipesToAPI :: RecipesReport -> RecipesAPI
 recipesToAPI told =
