@@ -26,6 +26,12 @@ module Database.RecipeWrite (
     Tried (..),
     Stopped (..),
     tryRecipes,
+    Sheet (..),
+    SheetVariant (..),
+    Named (..),
+    Choice (..),
+    Offer (..),
+    sheetOf,
     boughtByHand,
     readRecipes,
 ) where
@@ -56,7 +62,7 @@ import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf,
 import Database.KeptProcess (KeptProcess, keptProcess)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
 import Database.Rebuild (AdoptedFlows (..), Moved (..), RecipesWritten (..), Transfer (..), changesFrom, identityWords, withAdopted, withChanges)
-import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Twice (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
+import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Given, Twice (..), Uncounted, VariantAsked (..), Vocabulary, described, failedChecks, generate, linesGiven, notFound, notHeld, saidAt)
 import Database.RecipeFile
 import Database.RecipeSaid (FileSent (..), textSent)
 import qualified Search.BM25 as BM25
@@ -340,6 +346,65 @@ tryRecipes given sent = toEither (sentTo given sent tried)
         strict = asChecked given moving filled
         lifted = weighing given moving filled M.empty
 
+-- | A model as files that are not written would make it, line by line.
+data Sheet = Sheet
+    { shFiles :: !(Map FileName Text)
+    -- ^ With what the engine found of their suppliers and their flows.
+    , shVariants :: !(Map Variant SheetVariant)
+    , shChoices :: !(Map SupplierKey Choice)
+    -- ^ The suppliers that no row names for certain.
+    , shRefusals :: ![Text]
+    -- ^ What a write of the same files would answer.
+    }
+
+data SheetVariant = SheetVariant
+    { svNamed :: !(Either (NonEmpty Blocking) Named)
+    , svMade :: !Bool
+    -- ^ Whether the database has its process today.
+    , svWaits :: ![Blocking]
+    , svLines :: ![(VariantLine, Either (NonEmpty Blocking) Given)]
+    }
+
+-- | What a person can choose a supplier from.
+data Choice
+    = -- | None has the words of the row: those that come nearest.
+      Nearest ![Offer]
+    | -- | Those that have them.
+      Matching !(NonEmpty Offer)
+
+{- | Every line of the files sent, computed or with what it waits for. Refused only
+when the files do not even say what they are.
+-}
+sheetOf :: WriteContext -> RecipesAsked -> Either (NonEmpty Text) Sheet
+sheetOf given asked = toEither (sentTo given asked (\moving -> pure . sheet moving))
+  where
+    sheet :: Moving -> Filled -> Sheet
+    sheet moving filled =
+        Sheet
+            { shFiles = bookTexts (fiBook filled)
+            , shVariants = M.mapWithKey variantOf (weNamed weighed)
+            , shChoices = M.fromList [(key, choiceOf market said) | (key, Ordinary said _) <- M.toAscList (M.restrictKeys (shSuppliers (bookSheets (fiBook filled))) (M.keysSet (fiMissingSuppliers filled)))]
+            , shRefusals = weRefusals weighed
+            }
+      where
+        weighed :: Weighed
+        weighed = asChecked given moving filled
+
+        market :: Market
+        market = marketOf given moving (dbRecipes (wcDatabase given)) (fiBook filled)
+
+        variantOf :: Variant -> Either (NonEmpty Blocking) Named -> SheetVariant
+        variantOf variant named =
+            SheetVariant
+                { svNamed = named
+                , svMade = variant `S.member` weMade weighed
+                , svWaits = foldMap toList (M.lookup variant (weBlocked weighed))
+                , svLines = map (fmap (first (NE.map (inDetail filled)))) (M.findWithDefault [] variant given')
+                }
+
+        given' :: Map Variant [(VariantLine, Either (NonEmpty Blocking) Given)]
+        given' = linesGiven (filledVocabulary given filled) (fiBook filled)
+
 -- | The model a database holds, and what a write of the same files would do now.
 readRecipes :: WriteContext -> RecipesReport
 readRecipes given = case asChecked given nothingMoves <$> understood given nothingMoves files of
@@ -364,8 +429,26 @@ data Weighed = Weighed
     , weBlocked :: !(Map Variant (NonEmpty Blocking))
     , weUndone :: !(Map Variant ProcessRef)
     -- ^ The blocked ones that are made today, with what each makes.
+    , weNamed :: !(Map Variant (Either (NonEmpty Blocking) Named))
+    , weMade :: !(Set Variant)
+    -- ^ Those the database has the process of today.
     , wePlan :: !RecipePlan
     }
+
+-- | The flows and the units of the database, with those the files bring.
+filledVocabulary :: WriteContext -> Filled -> Vocabulary
+filledVocabulary given filled = vocabularyOf (wcUnits given) (withAdopted (fiFlows filled) (wcDatabase given))
+
+-- | Why nothing was found for a row, which the calculation does not know.
+notFoundWhy :: Filled -> Map (Either SupplierKey FlowKey) Blocking
+notFoundWhy filled = M.union (M.mapKeysMonotonic Left (fiMissingSuppliers filled)) (M.mapKeysMonotonic Right (fiMissingFlows filled))
+
+-- | The calculation only knows that a row names nothing: why is what the search found.
+inDetail :: Filled -> Blocking -> Blocking
+inDetail filled = \why -> M.findWithDefault why why detailed
+  where
+    detailed :: Map Blocking Blocking
+    detailed = M.fromList [(short key, detail) | (key, detail) <- M.toAscList (notFoundWhy filled), short <- [notFound, notHeld]]
 
 -- | The model once these files are sent. Files that cannot be told are refused first, all of them at once, then all that is wrong in what they say.
 sentTo :: WriteContext -> RecipesAsked -> (Moving -> Filled -> Checked a) -> Checked a
@@ -408,6 +491,8 @@ weighing given moving filled failed =
         , weConfused = unmoved <> confused
         , weBlocked = unmade
         , weUndone = M.mapMaybeWithKey (\variant _ -> madeToday variant) unmade
+        , weNamed = named
+        , weMade = S.filter already (M.keysSet named)
         , wePlan =
             RecipePlan
                 { plWritten = if M.null filesChanged && M.null madeChanged then Nothing else Just Transfer{tnWritten = RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeChanged}, tnMoved = M.map (KeptOut . kgProcess) keptOut <> M.fromList [(ref, TakenOver) | ref <- M.elems takenOver]}
@@ -425,7 +510,7 @@ weighing given moving filled failed =
                         , rtElsewhere = fiElsewhere filled
                         , rtSeveral = fiSeveral filled
                         , rtChanged = fiChanged filled
-                        , rtWarnings = fiWarnings filled <> uncheckedExceptions book <> unsaid <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems notFoundWhy, why `M.notMember` blocked]
+                        , rtWarnings = fiWarnings filled <> uncheckedExceptions book <> unsaid <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems (notFoundWhy filled), why `M.notMember` blocked]
                         }
                 }
         }
@@ -494,9 +579,6 @@ weighing given moving filled failed =
     madeAs :: Map ProcessRef Activity
     madeAs = M.fromList [(gpProcess one, gpActivity one) | one <- M.elems (gnReady generated)]
 
-    notFoundWhy :: Map (Either SupplierKey FlowKey) Blocking
-    notFoundWhy = M.union (M.mapKeysMonotonic Left (fiMissingSuppliers filled)) (M.mapKeysMonotonic Right (fiMissingFlows filled))
-
     -- A process already made keeps a supplier that is lost, or that has changed its words: a new one would never have had it.
     lost :: Map SupplierKey Blocking
     lost =
@@ -512,7 +594,7 @@ weighing given moving filled failed =
             }
 
     generated :: Generated
-    generated = generate (vocabularyOf (wcUnits given) (withAdopted (fiFlows filled) db)) book (M.mapWithKey asked named)
+    generated = generate (filledVocabulary given filled) book (M.mapWithKey asked named)
 
     ready :: Map Variant ProcessRef
     ready = M.map gpProcess (gnReady generated)
@@ -524,17 +606,10 @@ weighing given moving filled failed =
     productsMade = [naProduct one | Right one <- M.elems (M.intersection named ready), tfId (naProduct one) `M.notMember` dbTechFlows db]
 
     unmade :: Map Variant (NonEmpty Blocking)
-    unmade = M.map (NE.nub . NE.map inDetail) (gnBlocked generated)
+    unmade = M.map (NE.nub . NE.map (inDetail filled)) (gnBlocked generated)
 
     blocked :: Map Blocking (NonEmpty Variant)
     blocked = groupInOrder [(why, variant) | (variant, whys) <- M.toAscList unmade, why <- toList whys]
-
-    -- The calculation only knows that a row names nothing: why is what the search found.
-    inDetail :: Blocking -> Blocking
-    inDetail why = M.findWithDefault why why detailed
-
-    detailed :: Map Blocking Blocking
-    detailed = M.fromList [(short key, detail) | (key, detail) <- M.toAscList notFoundWhy, short <- [notFound, notHeld]]
 
     undone :: [Text]
     undone =
@@ -855,20 +930,15 @@ answered market asking said found = case refOf <$> found of
     unlessKept standing fresh = if asSaid asking == AsKept then Nowhere (Right standing) else fresh
 
     sellers :: [Seller]
-    sellers = case swDatabase said of
-        Here -> mkOwn market : M.elems (mkBackgrounds market)
-        In name -> toList (M.lookup name (mkBackgrounds market))
+    sellers = sellersFor market said
 
     byWords :: Answered
     byWords = case (swDatabase said, sellers) of
         (In name, []) -> lacking (databaseText name <> " is not loaded")
-        (home, _) -> case [one | home == Here, one <- mkVariants market, soughtIn (ofWords one) == sought] <> concatMap (`offersIn` sought) sellers of
+        (home, _) -> case matching market said of
             [] -> lacking ("no process" <> ofHome home <> " has this name, this place and this product" <> nearest sellers said)
             [only] -> Offered (Answering Stands only)
             several -> lacking ("several processes have this name, this place and this product: write in id the one that is meant, " <> listedWith "or" [processRefText (ofRef one) <> " (" <> whereabouts one <> ")" | one <- several])
-
-    sought :: Sought
-    sought = soughtIn said
 
     ofHome :: SupplierHome -> Text
     ofHome = \case
@@ -905,6 +975,22 @@ answered market asking said found = case refOf <$> found of
     unknown :: ProcessRef -> Answered
     unknown ref = lacking ("no process has the identifier " <> processRefText ref <> nearest sellers said)
 
+-- | Where a row can take its supplier from.
+sellersFor :: Market -> SupplierWords -> [Seller]
+sellersFor market said = case swDatabase said of
+    Here -> mkOwn market : M.elems (mkBackgrounds market)
+    In name -> toList (M.lookup name (mkBackgrounds market))
+
+-- | The processes that have the words of a row.
+matching :: Market -> SupplierWords -> [Offer]
+matching market said = [one | swDatabase said == Here, one <- mkVariants market, soughtIn (ofWords one) == sought] <> concatMap (`offersIn` sought) (sellersFor market said)
+  where
+    sought :: Sought
+    sought = soughtIn said
+
+choiceOf :: Market -> SupplierWords -> Choice
+choiceOf market said = maybe (Nearest (map snd (nearestOffers (sellersFor market said) said))) Matching (NE.nonEmpty (matching market said))
+
 whereabouts :: Offer -> Text
 whereabouts offer = case (ofFrom offer, swDatabase (ofWords offer)) of
     (Left variant, _) -> "made by " <> askedFor variant
@@ -914,14 +1000,12 @@ whereabouts offer = case (ofFrom offer, swDatabase (ofWords offer)) of
 {- | The first processes the search gives for a name and a product, each database
 in turn when there are several.
 -}
-nearest :: [Seller] -> SupplierWords -> Text
-nearest sellers said = case take 5 (concat (transpose (map (take 5 . searched) sellers))) of
-    [] -> ""
-    found -> "; nearest: " <> T.intercalate "; " found
+nearestOffers :: [Seller] -> SupplierWords -> [(Seller, Offer)]
+nearestOffers sellers said = take 5 (concat (transpose (map (take 5 . searched) sellers)))
   where
-    searched :: Seller -> [Text]
+    searched :: Seller -> [(Seller, Offer)]
     searched seller =
-        [ swProcess (ofWords one) <> " (" <> swPlace (ofWords one) <> ")" <> from seller <> ", which makes " <> swProduct (ofWords one)
+        [ (seller, one)
         | (document, _) <- BM25.ranked index (zip typed (expandTokensGrouped index typed))
         , Just ref <- [uncurry ProcessRef <$> dbProcessIdTable (slDatabase seller) V.!? document]
         , slSells seller ref
@@ -934,6 +1018,11 @@ nearest sellers said = case take 5 (concat (transpose (map (take 5 . searched) s
     typed :: [Text]
     typed = nubOrd (tokenize (swProcess said <> " " <> swProduct said))
 
+nearest :: [Seller] -> SupplierWords -> Text
+nearest sellers said = case nearestOffers sellers said of
+    [] -> ""
+    found -> "; nearest: " <> T.intercalate "; " [swProcess words' <> " (" <> swPlace words' <> ")" <> from seller <> ", which makes " <> swProduct words' | (seller, Offer{ofWords = words'}) <- found]
+  where
     from :: Seller -> Text
     from seller = case (sellers, slHome seller) of
         ([_], _) -> ""

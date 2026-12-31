@@ -40,6 +40,7 @@ module Database.Recipe (
 
     -- * Where its lines come from
     originsOf,
+    linesGiven,
     Given (..),
     CellRead (..),
     Counted (..),
@@ -601,16 +602,38 @@ spread worked = foldl' settle M.empty (map flattenSCC (stronglyConnComp [(varian
 keeps the process from being computed. Read from the calculation of the process.
 -}
 originsOf :: Vocabulary -> RecipeBook -> Variant -> Either (NonEmpty Blocking) [Given]
-originsOf vocabulary book variant = case M.lookup variant (ixVariants model) of
+originsOf vocabulary book variant = case M.lookup variant (ixVariants (cxModel context)) of
     Nothing -> Left (NE.singleton (noVariant variant))
-    Just (recipe, row) -> takenBack <$> settled (sequenceA (givenBy Context{cxVocabulary = vocabulary, cxModel = model, cxAsked = M.empty} variant recipe row))
+    Just (recipe, row) -> (\gives -> map (takenBack gives) gives) <$> settled (traverse snd (givenBy context variant recipe row))
   where
-    model :: Indexed
-    model = indexed book
+    context :: Context
+    context = readingOnly vocabulary book
+
+{- | Each line of every variant, with what it gives or what it waits for: one that
+waits does not keep the others from being computed.
+-}
+linesGiven :: Vocabulary -> RecipeBook -> Map Variant [(VariantLine, Either (NonEmpty Blocking) Given)]
+linesGiven vocabulary book = M.mapWithKey (\variant -> settledLines . uncurry (givenBy context variant)) (ixVariants (cxModel context))
+  where
+    context :: Context
+    context = readingOnly vocabulary book
+
+    settledLines :: [(VariantLine, Known Given)] -> [(VariantLine, Either (NonEmpty Blocking) Given)]
+    settledLines known = [(line, takenBack gives <$> one) | (line, one) <- each]
+      where
+        each :: [(VariantLine, Either (NonEmpty Blocking) Given)]
+        each = map (fmap settled) known
+
+        gives :: [Given]
+        gives = [one | (_, Right one) <- each]
+
+-- | What the lines of a model are read in when no process is made of them.
+readingOnly :: Vocabulary -> RecipeBook -> Context
+readingOnly vocabulary book = Context{cxVocabulary = vocabulary, cxModel = indexed book, cxAsked = M.empty}
 
 -- | Every line of a recipe for one variant, a repeated one once per row of its list.
-givenBy :: Context -> Variant -> Recipe -> At -> [Known Given]
-givenBy context variant recipe row = [given context (vrRecipe variant) line at | line <- linesFor recipe (vrKey variant), at <- maybe [scope] (within (cxModel context) scope) (rlForEach (vlLine line))]
+givenBy :: Context -> Variant -> Recipe -> At -> [(VariantLine, Known Given)]
+givenBy context variant recipe row = [(line, given context (vrRecipe variant) line at) | line <- linesFor recipe (vrKey variant), at <- maybe [scope] (within (cxModel context) scope) (rlForEach (vlLine line))]
   where
     scope :: Scope
     scope = scopeOf (cxModel context) (vrRecipe variant) recipe row
@@ -619,9 +642,9 @@ givenBy context variant recipe row = [given context (vrRecipe variant) line at |
 meetingsOf :: [Given] -> Map Meeting (NonEmpty Counted)
 meetingsOf gives = groupInOrder [(meeting (coReached one), one) | Given{gvCounts = Right one} <- gives, coAmount one /= 0]
 
--- | The same lines, those that take each other back giving nothing.
-takenBack :: [Given] -> [Given]
-takenBack gives = [one{gvCounts = gvCounts one >>= counts} | one <- gives]
+-- | A line among these, which gives nothing when they take each other back.
+takenBack :: [Given] -> Given -> Given
+takenBack gives = \one -> one{gvCounts = gvCounts one >>= counts}
   where
     counts :: Counted -> Either NotCounted Counted
     counts one
@@ -671,10 +694,10 @@ work context variant asked = case M.lookup variant (ixVariants model) of
 
         problems :: [NonEmpty Blocking]
         stated :: [Given]
-        (problems, stated) = partitionEithers (map toEither (givenBy context variant recipe row))
+        (problems, stated) = partitionEithers (map (toEither . snd) (givenBy context variant recipe row))
 
         gives :: [Given]
-        gives = takenBack stated
+        gives = map (takenBack stated) stated
 
         addedLines :: [LineName]
         addedLines = [rlName line | Given{gvLine = VariantLine line (AddedBy _)} <- stated]

@@ -41,8 +41,8 @@ import Database.Line (Quantity (..), productFlowOf, productLine, recorded, suppl
 import Database.Loader (GapEdge (..), GapReason (..), lostDemands)
 import Database.Manager (DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), RelinkOutcome (..), addDependencyToStaged, finalizeDatabase, linkedAgain, withReservedName)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), Transfer (..), applyRecipes, applyTransfer, insertActivities)
-import Database.Recipe (Blocking (..), Uncounted (..))
-import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierHome (..), SupplierKey, Variant (..), bookTexts, readBook)
+import Database.Recipe (Blocking (..), Counted (..), Given (..), Reached (..), Uncounted (..), blockingText)
+import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, LineName (..), RecipeBook, RecipeLine (..), SupplierHome (..), SupplierKey, Variant (..), VariantLine (..), bookTexts, readBook)
 import Database.RecipeWrite
 import Database.UploadedDatabase (getDatabaseUploadsDir)
 import PackedLines (pack)
@@ -652,9 +652,55 @@ planRecipesSpec = do
             let told = readRecipes (beside db{dbRecipes = (dbRecipes db){rsBook = readingOf (withAltitude chainFiles)}})
             rtWarnings told `shouldBe` ["A write of these files would be refused: chain.csv: altitude is read by no recipe"]
             M.size (rtBlocked told) `shouldBe` 1
+    describe "the sheet of files that are not written" $ do
+        it "computes the lines of a family that no database has yet, its suppliers in words" $ do
+            sheet <- sheeting (beside emptyDb) sentFiles
+            M.map svMade (shVariants sheet) `shouldBe` M.fromList [(one, False) | one <- [farmIn, farmTr, ginningIn, ginningTr]]
+            [line | one <- [farmIn, farmTr, ginningIn], (line, Left _) <- linesOfSheet one sheet] `shouldBe` []
+            [reCalled (coReached counted) | (_, Right Given{gvCounts = Right counted}) <- linesOfSheet farmIn sheet] `shouldBe` ["compost", "n2o"]
+            (M.null (shChoices sheet), shRefusals sheet) `shouldBe` (True, [])
+            shFiles sheet `shouldBe` chainFiles
+
+        it "stops the line whose cell is empty, and gives the others" $ do
+            sheet <- sheeting (beside emptyDb) sentFiles
+            [(line, map blockingText (NE.toList why)) | (line, Left why) <- linesOfSheet ginningTr sheet] `shouldBe` [("lpg", ["chain.csv, TR conventional: lpg_ginning is empty"])]
+            length (linesOfSheet ginningTr sheet) `shouldBe` length (linesOfSheet ginningIn sheet)
+            fmap (map blockingText . svWaits) (M.lookup ginningTr (shVariants sheet)) `shouldBe` Just ["chain.csv, TR conventional: lpg_ginning is empty"]
+
+        it "names each process as the write will, and says which are made" $ do
+            sheet <- sheeting (beside emptyDb) sentFiles
+            [(one, naRef named) | (one, SheetVariant{svNamed = Right named}) <- M.toList (shVariants sheet), one /= ginningTr] `shouldBe` mintedMade
+            db <- held
+            again <- sheeting (beside db) M.empty
+            [one | (one, SheetVariant{svMade = True}) <- M.toList (shVariants again)] `shouldBe` map fst mintedMade
+            shFiles again `shouldBe` chainFiles
+
+        it "gives the processes to choose from when a supplier is named for none, or for several" $ do
+            none <- sheeting (beside emptyDb) (changed "suppliers.csv" "compost production,IN" "composted production,IN" sentFiles)
+            M.map refsOf (shChoices none) `shouldBe` M.singleton "compost" (Left [compostRef, ureaRef])
+            [line | (line, Left _) <- linesOfSheet farmIn none] `shouldBe` ["fertilisers"]
+            own <- built (insertActivities fixtureUnits [inserted diggerRef (activityMaking "compost production" diggerRef){activityLocation = "IN"}] homeDb)
+            several <- sheeting (beside own) (changed "suppliers.csv" "compost,background" "compost," sentFiles)
+            M.map refsOf (shChoices several) `shouldBe` M.singleton "compost" (Right (diggerRef :| [compostRef]))
+
+        it "says what would refuse the write, and still gives the lines" $ do
+            sheet <- sheeting (beside emptyDb) (withAltitude sentFiles)
+            shRefusals sheet `shouldBe` ["chain.csv: altitude is read by no recipe"]
+            length (linesOfSheet farmIn sheet) `shouldBe` 2
   where
     beside :: Database -> WriteContext
     beside = buyingFrom [("background", background)]
+
+    sheeting :: WriteContext -> M.Map FileName Text -> IO Sheet
+    sheeting given = either (fail . T.unpack . T.unlines . NE.toList) pure . sheetOf given . filesAlone . M.map Just
+
+    linesOfSheet :: Variant -> Sheet -> [(Text, Either (NonEmpty Blocking) Given)]
+    linesOfSheet one sheet = [(name, line) | Just found <- [M.lookup one (shVariants sheet)], (written, line) <- svLines found, let LineName name = rlName (vlLine written)]
+
+    refsOf :: Choice -> Either [ProcessRef] (NonEmpty ProcessRef)
+    refsOf = \case
+        Nearest offers -> Left (map ofRef offers)
+        Matching offers -> Right (NE.map ofRef offers)
 
     planning :: WriteContext -> M.Map FileName Text -> IO RecipePlan
     planning given = shouldPlan . planRecipes given . filesAlone . M.map Just
