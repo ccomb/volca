@@ -58,7 +58,7 @@ data RecipesTrialAPI = RecipesTrialAPI
     { rtaWrite :: RecipesAPI
     -- ^ What the write would answer
     , rtaRefusals :: [Text]
-    -- ^ What would refuse the write; empty when it would go through
+    -- ^ What would refuse a write that changes something
     , rtaMethods :: [TrialMethodAPI]
     -- ^ The impact categories of the scores
     , rtaProcesses :: [TriedProcessAPI]
@@ -324,7 +324,7 @@ data RecipesSheetAPI = RecipesSheetAPI
     , rshChoices :: [SupplierChoiceAPI]
     -- ^ The suppliers to choose: no process answers their row, or several do
     , rshRefusals :: [Text]
-    -- ^ What would refuse the write; empty when it would go through
+    -- ^ What would refuse a write that changes something
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipesSheetAPI)
