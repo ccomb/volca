@@ -24,7 +24,7 @@ import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange
 import Database.Block (processName, rowActivity)
 import Database.Edit (RecipesSent (..), WriteVerb (..), refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (nothingStated)
-import Database.Manager (CollectionName (..), DatabaseManager (..), LoadedDatabase (..), asideFor, carryTables, loadDatabase, unloadDatabase)
+import Database.Manager (CollectionName (..), DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), addDependencyToStaged, asideFor, carryTables, finalizeDatabase, loadDatabase, unloadDatabase)
 import Database.Recipe (Blocking (..))
 import Database.RecipeFile (FileName, RecipeName (..), RowKey (..), Variant (..))
 import FlowFactorsSpec (carbonDioxideIn, methodNamed)
@@ -107,6 +107,14 @@ spec = describe "a change of a process model, tried" $ do
         fates <- sameAsWritten counted (ovens 100) (changed "gas.csv" "0.5" "0.25" (ovens 100))
         (length fates, S.fromList (map snd fates)) `shouldBe` (100, S.singleton "changes")
 
+    it "scores the processes whose suppliers are looked for in another release, which gives them the same identifiers" $
+        withCreated background $ \manager _ -> do
+            selling manager "release-2" apart
+            (void <$> addDependencyToStaged manager (DependencyEdit "model" "release-2")) `shouldReturn` Right ()
+            (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+            sameAsWrittenIn manager counted sentFiles (M.adjust (T.replace "background" "release-2") "suppliers.csv" sentFiles)
+                `shouldReturn` [("farm for IN organic", "changes"), ("farm for TR conventional", "changes"), ("ginning for IN organic", "changes")]
+
     it "scores two variants that buy from each other" $
         sameAsWritten counted mills (changed "mill.csv" "south,north,0.1,2" "south,north,0.1,3" mills)
             `shouldReturn` [("mill for north", "changes"), ("mill for south", "changes")]
@@ -132,7 +140,7 @@ spec = describe "a change of a process model, tried" $ do
             writeModel manager
             void (built . first refusalMessage =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [spinning])
             trial <- trying manager (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
-            [(processName (rowActivity (byProcess one)), byBuysFrom one) | one <- tlBuyers trial] `shouldBe` [("Spinning (IN)", minted "ginning" "IN organic")]
+            [(processName (rowActivity (cnProcess one)), cnBuysFrom one) | one <- tlConsumers trial] `shouldBe` [("Spinning (IN)", minted "ginning" "IN organic")]
 
     it "scores what a loaded database that buys from this one would refuse to write, and says that refusal" $
         withCreated apart $ \manager created -> do
@@ -219,7 +227,11 @@ score, and none that changed be left unsaid. What the trial said of each is
 given.
 -}
 sameAsWritten :: MethodCollection -> M.Map FileName Text -> M.Map FileName Text -> IO [(Text, Text)]
-sameAsWritten collection first' second' = withCreated apart $ \manager _ -> do
+sameAsWritten collection first' second' = withCreated apart (\manager _ -> sameAsWrittenIn manager collection first' second')
+
+-- | The same, in an engine made ready by the caller.
+sameAsWrittenIn :: DatabaseManager -> MethodCollection -> M.Map FileName Text -> M.Map FileName Text -> IO [(Text, Text)]
+sameAsWrittenIn manager collection first' second' = do
     writing manager first'
     before <- byRef <$> scoresUnder collection manager "model"
     trial <- trying manager second'

@@ -7,10 +7,11 @@ module API.Types.Recipes where
 import API.JsonOptions (Stripped (..), parseClosed)
 import API.Types.Activity (ExchangeWithUnit, VariantAPI)
 import API.Types.Database (SupplierElsewhere, SupplierInSeveral)
-import Data.Aeson (FromJSON (..), ToJSON)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON)
+import Data.Char (toLower)
 import Data.JournalFile (Source)
 import Data.Map.Strict (Map)
-import Data.OpenApi (ToSchema)
+import Data.OpenApi (ToSchema (..), fromAesonOptions, genericDeclareNamedSchema)
 import Data.Text (Text)
 import Data.UUID (UUID)
 import GHC.Generics (Generic)
@@ -57,7 +58,7 @@ data RecipesTrialAPI = RecipesTrialAPI
     -- ^ The processes of the model that would appear, leave or change, and those that buy from them however far
     , rtaUnchanged :: Int
     -- ^ How many processes of the model neither change nor buy from one that does
-    , rtaBuyers :: [TrialBuyerAPI]
+    , rtaConsumers :: [TrialConsumerAPI]
     -- ^ The processes written by hand that buy from one of these, whose scores are not given
     }
     deriving (Generic)
@@ -75,8 +76,7 @@ data TriedProcessAPI = TriedProcessAPI
     { tpaRecipe :: Text
     , tpaVariant :: Text
     , tpaProcessId :: Text
-    , tpaFate :: Text
-    -- ^ @appears@, @leaves@ (its files would no longer describe it), @changes@, or @stops@: it is made today and could not be any more
+    , tpaFate :: TriedFate
     , tpaReasons :: [Text]
     -- ^ Why it stops
     , tpaHeldBack :: [Text]
@@ -86,6 +86,28 @@ data TriedProcessAPI = TriedProcessAPI
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped TriedProcessAPI)
+
+-- | What a write would do to a process of the model, on the wire as its word in lower case.
+data TriedFate
+    = Appears
+    | -- | Its files would no longer describe it.
+      Leaves
+    | Changes
+    | -- | It is made today, and could not be any more.
+      Stops
+    deriving (Eq, Show, Generic)
+
+fateOptions :: Options
+fateOptions = defaultOptions{constructorTagModifier = map toLower}
+
+instance ToJSON TriedFate where
+    toJSON = genericToJSON fateOptions
+
+instance FromJSON TriedFate where
+    parseJSON = genericParseJSON fateOptions
+
+instance ToSchema TriedFate where
+    declareNamedSchema = genericDeclareNamedSchema (fromAesonOptions fateOptions)
 
 data TriedStateAPI = TriedStateAPI
     { tsaExchanges :: [ExchangeWithUnit]
@@ -102,22 +124,22 @@ data TriedScoreAPI = TriedScoreAPI
     , toaScore :: Maybe Double
     -- ^ Per unit of its product; null when this category gives none
     , toaWithoutSign :: Maybe Double
-    -- ^ What each process of the chain adds, summed without its sign: a score near zero can hide large parts that cancel
+    -- ^ What each process of the chain adds, summed without its sign: a score near zero can hide large parts that cancel. A database whose detail this engine does not show counts as one process
     , toaNotScored :: Maybe Text
     -- ^ Why this category gives no score
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped TriedScoreAPI)
 
-data TrialBuyerAPI = TrialBuyerAPI
-    { tbaProcessId :: Text
-    , tbaName :: Text
-    , tbaLocation :: Text
-    , tbaBuysFrom :: Text
+data TrialConsumerAPI = TrialConsumerAPI
+    { tcaProcessId :: Text
+    , tcaName :: Text
+    , tcaLocation :: Text
+    , tcaBuysFrom :: Text
     -- ^ The process of the model it buys from
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TrialBuyerAPI)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TrialConsumerAPI)
 
 -- | A process model as the database keeps it, and what a write did or would do. Each list is there, empty when it has nothing to say.
 data RecipesAPI = RecipesAPI

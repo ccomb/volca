@@ -4211,11 +4211,12 @@ class Client:
 
         A score comes with ``withoutSign``, what each process of the chain
         adds summed without its sign: a score near zero can hide large parts
-        that cancel.
+        that cancel. A database whose detail the engine does not show counts
+        there as one process.
 
         ``refusals`` says what would refuse the write, whose own answer is
         ``write``. ``unchanged`` counts the processes that do not move, and
-        ``buyers`` names those written by hand that buy from one that does.
+        ``consumers`` names those written by hand that buy from one that does.
         Nothing is kept, so an engine that takes no change answers too. Needs
         wire revision 170.
         """

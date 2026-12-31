@@ -20,10 +20,11 @@ module RecipeTrial (
     Computed (..),
     TriedScore (..),
     TriedValue (..),
-    Buyer (..),
+    Consumer (..),
     tryModel,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent.MVar (withMVar)
 import Control.Concurrent.STM (readTVarIO)
 import Control.DeepSeq (NFData, force)
@@ -55,7 +56,7 @@ import Database.Edit (WriteRefusal (..), reachable, refusalMessage, stillRequire
 import Database.Journal (JournalOp (..), applyOp)
 import Database.Manager
 import Database.Recipe (Blocking (..))
-import Database.RecipeFile (FileName, Variant)
+import Database.RecipeFile (FileName, SupplierHome (..), Variant)
 import Database.RecipeWrite (RecipesReport, Stopped (..), Tried (..), boughtByHand, tryRecipes)
 import EcoSpold.Common (acrossCapabilities)
 import Impact (PartScore (..), ProcessParts (..), checkSolution, newFlatWeights, processContributionsWith, scoreSolution, splitProcessParts, withheldDatabases)
@@ -88,13 +89,13 @@ data Trial = Trial
     , tlProcesses :: ![TriedProcess]
     , tlUnchanged :: !Int
     -- ^ The processes of the model that neither change nor buy from one that does.
-    , tlBuyers :: ![Buyer]
+    , tlConsumers :: ![Consumer]
     }
 
 -- | A process written by hand that buys from one the write would change.
-data Buyer = Buyer
-    { byProcess :: !Row
-    , byBuysFrom :: !ProcessRef
+data Consumer = Consumer
+    { cnProcess :: !Row
+    , cnBuysFrom :: !ProcessRef
     }
 
 data TriedProcess = TriedProcess
@@ -128,7 +129,7 @@ data TriedScore = TriedScore
 data TriedValue = TriedValue
     { tvScore :: !Double
     , tvUnsigned :: !Double
-    -- ^ The sum of what each process of the chain gives, without its sign.
+    -- ^ The sum of what each process of the chain gives, without its sign, a withheld database counting for one.
     }
     deriving (Eq, Show, Generic, NFData)
 
@@ -148,14 +149,14 @@ tryModel manager asked = runExceptT $ do
     maybe (pure ()) (throwE . TooMany) (taLimit asked (S.size moved))
     required <- liftIO (stillRequired manager name)
     before <- liftIO (computedIn manager asked moved)
-    after <- liftIO (if S.null moved then pure M.empty else withMVar (dmFactorisationLock manager) (const (computedAside manager asked loaded edited moved)))
+    after <- liftIO (if S.null moved then pure M.empty else withMVar (dmFactorisationLock manager) (const (computedAside manager asked loaded{ldDatabase = edited} moved)))
     let made = M.fromList [(ref, variant) | (variant, ref) <- madeVariants (dbRecipes edited)]
         madeBefore = M.fromList [(ref, variant) | (variant, ref) <- madeVariants (dbRecipes (ldDatabase loaded))]
         process :: ProcessRef -> Maybe TriedProcess
         process ref = do
             let stopped = M.lookup ref (trStopped tried)
             variant <- M.lookup ref (M.unions [made, M.map soVariant (trStopped tried), madeBefore])
-            fate <- fateOf (M.lookup ref before) (M.lookup ref after) (soWhy <$> stopped)
+            fate <- fateOf Sides{sdBefore = M.lookup ref before, sdAfter = M.lookup ref after} (soWhy <$> stopped)
             pure TriedProcess{tpVariant = variant, tpProcess = ref, tpFate = fate, tpHeldBack = foldMap toList (M.lookup variant (trHeldBack tried))}
     pure
         Trial
@@ -163,7 +164,7 @@ tryModel manager asked = runExceptT $ do
             , tlRefusals = trRefusals tried <> either (pure . refusalMessage) (const []) required
             , tlProcesses = sortOn tpVariant (mapMaybe process (S.toAscList moved))
             , tlUnchanged = S.size (M.keysSet made `S.difference` moved)
-            , tlBuyers = [Buyer{byProcess = row, byBuysFrom = ref} | (ref, rows) <- M.toAscList (boughtByHand (ldDatabase loaded) moved), row <- distinct (toList rows)]
+            , tlConsumers = [Consumer{cnProcess = row, cnBuysFrom = ref} | (ref, rows) <- M.toAscList (boughtByHand (ldDatabase loaded) moved), row <- distinct (toList rows)]
             }
   where
     name :: Text
@@ -176,8 +177,14 @@ tryModel manager asked = runExceptT $ do
     distinct :: [Row] -> [Row]
     distinct rows = M.elems (M.fromList [(rowText row, row) | row <- rows])
 
-fateOf :: Maybe Computed -> Maybe Computed -> Maybe (NonEmpty Blocking) -> Maybe Fate
-fateOf before after stopped = case (before, after) of
+-- | A process before the write and after it, where it is there.
+data Sides = Sides
+    { sdBefore :: !(Maybe Computed)
+    , sdAfter :: !(Maybe Computed)
+    }
+
+fateOf :: Sides -> Maybe (NonEmpty Blocking) -> Maybe Fate
+fateOf sides stopped = case (sdBefore sides, sdAfter sides) of
     (Just was, Just is) -> Just (Changes was is)
     (Nothing, Just is) -> Just (Appears is)
     (Just was, Nothing) -> Just (maybe (Leaves was) (Stops was) stopped)
@@ -203,16 +210,16 @@ movedBetween dependents before after = S.unions (map reaching [before, after]) `
     reaching :: Database -> Set ProcessRef
     reaching db
         | S.null touched = S.empty
-        | otherwise = S.fromList (mapMaybe (processIdToRef db . fromIntegral) (IS.toList (reachable (buyersIn db) (map fromIntegral (mapMaybe (processOf db) (S.toList touched <> roundabout db))))))
+        | otherwise = S.fromList (mapMaybe (processIdToRef db . fromIntegral) (IS.toList (reachable (consumersIn db) (map fromIntegral (mapMaybe (processOf db) (S.toList touched <> roundabout db))))))
 
     roundabout :: Database -> [ProcessRef]
     roundabout db = [ProcessRef (cdlConsumerActUUID link) (cdlConsumerProdUUID link) | link <- dbCrossDBLinks db, cdlSourceDatabase link `S.member` dependents]
 
-    buyersIn :: Database -> Int -> [Int]
-    buyersIn db = \supplier -> IM.findWithDefault [] supplier buyers
+    consumersIn :: Database -> Int -> [Int]
+    consumersIn db = \supplier -> IM.findWithDefault [] supplier consumers
       where
-        buyers :: IM.IntMap [Int]
-        buyers = IM.fromListWith (<>) [(fromIntegral row, [fromIntegral column]) | SparseTriple row column _ <- VU.toList (dbTechnosphereTriples db)]
+        consumers :: IM.IntMap [Int]
+        consumers = IM.fromListWith (<>) [(fromIntegral row, [fromIntegral column]) | SparseTriple row column _ <- VU.toList (dbTechnosphereTriples db)]
 
 -- | What a process is computed from: its place, and its lines without what is said about them.
 data Written = Written
@@ -223,7 +230,8 @@ data Written = Written
 
 data WrittenLine = WrittenLine
     { wlFlow, wlUnit :: !UUID
-    , wlSupplier :: !(Maybe UUID)
+    , wlSupplier :: !(Maybe RecordedSupplier)
+    -- ^ With its database: two releases can give a process one identifier.
     , wlTaken :: !Bool
     , wlAmount :: !Double
     }
@@ -233,7 +241,10 @@ writtenAs :: Activity -> Written
 writtenAs act = Written{wnPlace = activityLocation act, wnLines = map line (exchanges act)}
   where
     line :: Exchange -> WrittenLine
-    line one = WrittenLine{wlFlow = exchangeFlowId one, wlUnit = exchangeUnitId one, wlSupplier = statedSupplier one, wlTaken = exchangeIsInput one, wlAmount = exchangeAmount one}
+    line one = WrittenLine{wlFlow = exchangeFlowId one, wlUnit = exchangeUnitId one, wlSupplier = supplierOf one, wlTaken = exchangeIsInput one, wlAmount = exchangeAmount one}
+
+    supplierOf :: Exchange -> Maybe RecordedSupplier
+    supplierOf one = (RecordedSupplier Here <$> exchangeActivityLinkId one) <|> claimedRecord (exchangeSupplierClaim one)
 
 processOf :: Database -> ProcessRef -> Maybe ProcessId
 processOf db ref = findProcessId db (prActivity ref) (prProduct ref)
@@ -241,14 +252,14 @@ processOf db ref = findProcessId db (prActivity ref) (prProduct ref)
 {- | These processes in the database as the write would leave it, linked to the
 others as a write links it.
 -}
-computedAside :: DatabaseManager -> TrialAsked -> LoadedDatabase -> Database -> Set ProcessRef -> IO (Map ProcessRef Computed)
-computedAside manager asked loaded edited moved = do
+computedAside :: DatabaseManager -> TrialAsked -> LoadedDatabase -> Set ProcessRef -> IO (Map ProcessRef Computed)
+computedAside manager asked edited moved = do
     synonyms <- getMergedSynonymDB manager
-    (db, solver) <- withRuntime name synonyms edited
-    linked <- linkedAgain manager name loaded{ldDatabase = db, ldSharedSolver = solver}
-    aside <- asideFor manager name loaded{ldDatabase = roDatabase linked, ldSharedSolver = solver}
+    (db, solver) <- withRuntime name synonyms (ldDatabase edited)
+    linked <- linkedAgain manager name edited{ldDatabase = db, ldSharedSolver = solver}
+    aside <- asideFor manager name edited{ldDatabase = roDatabase linked, ldSharedSolver = solver}
     void (carryTables manager aside name (taCollection asked))
-    computedIn aside asked moved
+    computedIn (asideManager aside) asked moved
   where
     name :: Text
     name = taDatabase asked

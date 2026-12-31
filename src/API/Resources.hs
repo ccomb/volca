@@ -1436,7 +1436,7 @@ description r = case r of
         \impact category, per unit of its product, and the lines that differ; \
         \units; refusals, what would refuse the write; heldBack, the checks that \
         \would keep one process from being made; unchanged, how many do not move; \
-        \buyers, the processes written by hand that buy from one of these; write, \
+        \consumers, the processes written by hand that buy from one of these; write, \
         \what the write would answer. Nothing is kept: write_recipes writes it."
     WriteRecipes ->
         T.concat
@@ -2259,7 +2259,7 @@ params r = case r of
         [ pDatabase
         , Param "files" "object" Required "The files as write_recipes would take them: each name with its whole text, null for a file to remove, a file not named as it is."
         , Param "collection" "string" Required "The method collection to score with (list_methods names them)."
-        , pVerbose "the scores by impact category, and only the lines that differ. The whole record has every line of each process before and after, and for each score what its chain adds without its sign."
+        , pVerbose "the scores by impact category, and only the lines that differ. The whole record has every line of each process before and after, and for each score what its chain adds without its sign, a database whose detail is not shown counting as one process."
         ]
     WriteRecipes ->
         [ pDatabase

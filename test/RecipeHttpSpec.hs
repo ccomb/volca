@@ -131,7 +131,7 @@ spec = describe "a process model over HTTP" $ do
                 _ <- posting manager (files better)
                 after <- linesOf manager (minted "farm" "IN organic")
                 (status, KM.delete "processes" (KM.delete "write" told))
-                    `shouldBe` (200, KM.fromList ["refusals" .= ([] :: [Text]), "methods" .= [object ["id" .= methodId climate, "name" .= ("Climate change" :: Text), "unit" .= ("kg CO2 eq" :: Text)]], "unchanged" .= (1 :: Int), "buyers" .= ([] :: [Value])])
+                    `shouldBe` (200, KM.fromList ["refusals" .= ([] :: [Text]), "methods" .= [object ["id" .= methodId climate, "name" .= ("Climate change" :: Text), "unit" .= ("kg CO2 eq" :: Text)]], "unchanged" .= (1 :: Int), "consumers" .= ([] :: [Value])])
                 (KM.lookup "write" told >>= parseMaybe parseJSON)
                     `shouldBe` Just (KM.fromList (silent <> ["blocked" .= [lpgMissing], "files" .= named (changed "chain.csv" "IN,1700" "IN,2550" chainFiles)]))
                 [farm, ginning] <- pure (processesOf told)

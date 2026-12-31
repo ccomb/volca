@@ -66,7 +66,7 @@ module Impact (
 ) where
 
 import Control.Exception (evaluate)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, join, unless)
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
@@ -446,12 +446,12 @@ data ReadWith = RootTables | OwnTables
 newFlatWeights :: IO FlatWeights
 newFlatWeights = FlatWeights <$> newIORef ML.empty
 
--- | Kept unevaluated, so that two threads asking for the same one share it.
+-- | Kept and given unevaluated: two threads asking for the same one share it, and nobody pays for one that is not read.
 rememberedIn :: FlatWeights -> WeightsKey -> Vector -> IO Vector
 rememberedIn (FlatWeights held) key weights =
-    atomicModifyIORef' held $ \known -> case ML.lookup key known of
-        Just found -> (known, found)
-        Nothing -> (ML.insert key weights known, weights)
+    join . atomicModifyIORef' held $ \known -> case ML.lookup key known of
+        Just found -> (known, pure found)
+        Nothing -> (ML.insert key weights known, pure weights)
 
 {- | 'processContributionsOf', for a caller reading many solutions of the same
 database: the weights are worked out once for all of them.

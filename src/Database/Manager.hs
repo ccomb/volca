@@ -57,6 +57,7 @@ module Database.Manager (
     memoryUse,
     relinkDatabase,
     linkedAgain,
+    Aside (..),
     asideFor,
     carryTables,
     RelinkOutcome (..),
@@ -2237,6 +2238,9 @@ newManager ManagerSeed{..} = do
     byName :: [RefDataConfig] -> IO (TVar (Map Text RefDataConfig))
     byName rds = newTVarIO (M.fromList [(rdName rd, rd) | rd <- rds])
 
+-- | An engine that holds a tried database in place of the loaded one, and that nobody else sees.
+newtype Aside = Aside {asideManager :: DatabaseManager}
+
 {- | A manager that holds this database under the name of a loaded one, to
 compute with it before it is published, if it ever is. The databases, their
 indexes and what is computed from them are its own, so the engine reads and
@@ -2245,7 +2249,7 @@ method collections, the reference data, the locks and the slots.
 
 Every field is named, so that a new one is said to be one or the other.
 -}
-asideFor :: DatabaseManager -> Text -> LoadedDatabase -> IO DatabaseManager
+asideFor :: DatabaseManager -> Text -> LoadedDatabase -> IO Aside
 asideFor manager dbName tried = do
     aside <- atomically $ do
         loadedDbs <- copied dmLoadedDbs
@@ -2309,7 +2313,7 @@ asideFor manager dbName tried = do
                 }
     atomically (publishLoaded aside dbName tried)
     clearMethodMappingCacheForDb aside dbName
-    pure aside
+    pure (Aside aside)
   where
     copied :: (DatabaseManager -> TVar a) -> STM (TVar a)
     copied field = newTVar =<< readTVar (field manager)
@@ -2324,8 +2328,8 @@ are summed again over the one tried. Nothing is given, and the answer is False,
 when the two databases do not offer the factors the same flows: a flow the
 tables do not know would count as zero.
 -}
-carryTables :: DatabaseManager -> DatabaseManager -> Text -> CollectionName -> IO Bool
-carryTables manager aside dbName collection = do
+carryTables :: DatabaseManager -> Aside -> Text -> CollectionName -> IO Bool
+carryTables manager (Aside aside) dbName collection = do
     held <- fmap ldDatabase <$> getDatabase manager dbName
     tried <- fmap ldDatabase <$> getDatabase aside dbName
     maybe (pure False) (uncurry carried) ((,) <$> held <*> tried)

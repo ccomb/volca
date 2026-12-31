@@ -211,7 +211,7 @@ briefTrial trial =
         , "units" .= M.fromList [(tmaName method, tmaUnit method) | method <- rtaMethods trial]
         , "processes" .= map process (rtaProcesses trial)
         , "unchanged" .= rtaUnchanged trial
-        , "buyers" .= rtaBuyers trial
+        , "consumers" .= rtaConsumers trial
         ]
   where
     process :: TriedProcessAPI -> Value
