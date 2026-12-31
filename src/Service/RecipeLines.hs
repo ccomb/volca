@@ -5,14 +5,14 @@
 module Service.RecipeLines (recipeLinesOf) where
 
 import Data.Bifunctor (first)
+import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
-import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 
 import API.Types (LineExceptionAPI (..), LineReachesAPI (..), ReachedKind (..), RecipeCellAPI (..), RecipeLineAPI (..), RecipeLinesAPI (..))
 import Database.Block (vocabularyOf)
-import Database.Recipe (CellRead (..), Counted (..), Given (..), Reached (..), Supplier (..), Way (..), blockingText, notCountedText, originsOf)
+import Database.Recipe (Blocking, CellRead (..), Counted (..), Given (..), Reached (..), Supplier (..), Way (..), blockingText, notCountedText, originsOf)
 import Database.RecipeFile (ColumnName (..), DatabaseName (..), Exception (..), LineMade (..), LineName (..), RecipeLine (..), RecipeName (..), RowKey (..), Stated (..), SupplierHome (..), SupplierId (..), TableName (..), Taken (..), Variant (..), VariantLine (..), cellReasonText)
 import Service (ServiceError (..), madeAs, resolveActivityAndProcessId)
 import Types (Activity (..), BioDirection (..), BiosphereFlow (..), Database (..), ProcessRef (..), Recipes (..), madeVariants, processRefText)
@@ -29,6 +29,7 @@ recipeLinesOf units db processText = do
     given <- first (stopped act) (originsOf (vocabularyOf units db) (rsBook (dbRecipes db)) variant)
     pure RecipeLinesAPI{rlaRecipe = recipe, rlaVariant = row, rlaLines = map lineOf given}
   where
+    stopped :: Activity -> NonEmpty Blocking -> ServiceError
     stopped act reasons = ChainRefused (activityName act <> " can no longer be computed: " <> T.intercalate "; " (map blockingText (NE.toList reasons)))
 
     lineOf :: Given -> RecipeLineAPI
@@ -78,7 +79,7 @@ recipeLinesOf units db processText = do
     supplierOf :: Supplier -> (Maybe Text, Maybe ProcessRef)
     supplierOf = \case
         Recorded found -> (homeName (siHome found), Just (ProcessRef (siActivity found) (siProduct found)))
-        OfModel variant -> (Nothing, M.lookup variant (M.fromList (madeVariants (dbRecipes db))))
+        OfModel variant -> (Nothing, lookup variant (madeVariants (dbRecipes db)))
 
     homeName :: SupplierHome -> Maybe Text
     homeName = \case

@@ -23,6 +23,7 @@ import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
 import qualified API.Resources as R
+import API.Types (ReachedKind (..))
 import ActivityWriteHandlerSpec (sent, sentAsking)
 import App.Env (AppEnv (..))
 import Config (DatabaseConfig (..), HostingConfig (..))
@@ -172,6 +173,9 @@ spec = describe "a process model over HTTP" $ do
             fst <$> sent (envOf manager) "GET" ["model", "recipes", "lines"] Null `shouldReturn` 400
             (status, refused) <- explainingIn manager "background" (processRefText compostRef)
             (status, body refused) `shouldBe` (400, "compost production is computed by no process model: its lines hold the amounts its author gave.")
+
+    it "names what a line reaches as a recipe does" $
+        map toJSON [ReachedInput, ReachedWaste, ReachedEmission, ReachedResource] `shouldBe` ["input", "waste", "emission", "resource"]
 
     it "says which lines of a process an exception replaced or added, and why one gives nothing" $
         withEmptyModel $ \manager -> do
