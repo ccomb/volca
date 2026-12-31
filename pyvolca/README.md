@@ -1640,8 +1640,8 @@ it waits, and ``waits`` says for what.
 
 ``says`` holds each file as what it says, a form that
 `write_recipes` takes back. ``choices`` names the suppliers to
-choose: the ``candidates`` have the words of the row when ``matching``
-is true, else none has and these come nearest. ``refusals`` says what
+choose: each of the ``candidates`` answers the row when ``matching``
+is true, else none does and these come nearest. ``refusals`` says what
 would refuse the write. Nothing is kept, so an engine that takes no
 change answers too. Needs wire revision 170.
 
