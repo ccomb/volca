@@ -24,7 +24,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
-import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, postFormulaCheck, tryRecipesH)
+import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFormulaCheck, tryRecipesH)
 import API.Types (FormulaCheckRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
@@ -140,8 +140,8 @@ spec = do
 
         it "refuses to read or write the process model, both giving its files" $ do
             manager <- managerUnder inventoryKept
-            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)]]
-            map errorText replies `shouldBe` replicate 2 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
+            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" []]
+            map errorText replies `shouldBe` replicate 3 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
 
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept
@@ -195,6 +195,7 @@ spec = do
         it "refuses the files of a process model, which hold its amounts, to a write that would answer them too" $ do
             manager <- managerUnder inventoryKept
             statusOf manager (readRecipesHandler "sample") `shouldReturn` Just 403
+            statusOf manager (getRecipeLines "sample" productD) `shouldReturn` Just 403
             statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing Nothing Nothing)) `shouldReturn` Just 403
             statusOf manager (tryRecipesH "sample" (RecipesTryRequest M.empty Nothing Nothing collectionName)) `shouldReturn` Just 403
 

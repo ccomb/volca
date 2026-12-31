@@ -110,6 +110,8 @@ data DatabaseAction
       DbEditExchanges DbActivityArgs
     | -- | Write the files of a database's process model in a folder.
       DbRecipesGet DbFolder Differing
+    | -- | The lines of the recipe that a process is computed from: @db@, @processId@.
+      DbRecipesLines Text Text
     | -- | Score what sending the files of a folder would change, under this method collection (@--method@), and write nothing.
       DbRecipesTry DbFolder MovedIds Text
     | -- | Send the files of a folder as a database's process model, with why (@--note@).

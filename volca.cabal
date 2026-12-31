@@ -63,6 +63,7 @@ library
                      , Service.Catalogue
                      , Service.Compare
                      , Service.CompareMethods
+                     , Service.RecipeLines
                      , Service.ScoreDifference
                      , Impact
                      , Impact.Score

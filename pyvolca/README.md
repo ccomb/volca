@@ -1604,6 +1604,24 @@ root) local_step_ratio. The quantities are for one unit of the root's
 reference product, the ``functional_unit`` of the result, whatever
 amount the root declares.
 
+##### `Client.get_recipe_lines(process_id: str, *, db_name: str | None = None) -> dict`
+
+Where the numbers of a process that a model computes come from::
+
+    for line in client.get_recipe_lines(pid)["lines"]:
+        line["line"], line["formula"], line["value"]  # ("fuel", "power * hours", 600.0)
+        [(cell["table"], cell["row"], cell["column"], cell["value"]) for cell in line["cells"]]
+
+One entry for each line of the recipe, in its order. ``formula`` is
+``None`` where the recipe writes a number. ``cells`` holds every cell
+read, with its ``sources``. ``exception`` says why this process
+departs from its recipe. ``reaches`` is the supplier or the flow, with
+the amount the process counts, zero included; a line that is not counted
+has ``None`` there, and ``notCounted`` says why. Two lines that reach the same are
+one exchange of the process, whose amount is their sum.
+
+A process that no model computes is refused. Needs wire revision 170.
+
 ##### `Client.get_recipes(*, db_name: str | None = None) -> dict`
 
 The process model of the database: the recipes and tables it makes

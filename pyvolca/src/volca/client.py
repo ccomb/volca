@@ -4187,6 +4187,26 @@ class Client:
         self._require_wire(169, "get_recipes", engine_hint="0.22.0")
         return self._call("get_recipes", db_name=self._db(db_name))
 
+    def get_recipe_lines(self, process_id: str, *, db_name: str | None = None) -> dict:
+        """Where the numbers of a process that a model computes come from::
+
+            for line in client.get_recipe_lines(pid)["lines"]:
+                line["line"], line["formula"], line["value"]  # ("fuel", "power * hours", 600.0)
+                [(cell["table"], cell["row"], cell["column"], cell["value"]) for cell in line["cells"]]
+
+        One entry for each line of the recipe, in its order. ``formula`` is
+        ``None`` where the recipe writes a number. ``cells`` holds every cell
+        read, with its ``sources``. ``exception`` says why this process
+        departs from its recipe. ``reaches`` is the supplier or the flow, with
+        the amount the process counts, zero included; a line that is not counted
+        has ``None`` there, and ``notCounted`` says why. Two lines that reach the same are
+        one exchange of the process, whose amount is their sum.
+
+        A process that no model computes is refused. Needs wire revision 170.
+        """
+        self._require_wire(170, "get_recipe_lines", engine_hint="0.22.0")
+        return self._call("get_recipe_lines", process_id=process_id, db_name=self._db(db_name))
+
     def try_recipes(
         self,
         files: Mapping[str, str | None],

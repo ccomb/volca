@@ -14,7 +14,7 @@ every complaint at once, writing over a row that exists is a 409, addressing
 one that does not is a 404, and a database the engine only reads is refused
 outright. The validation itself is "AuthorSpec"'s subject, not this file's.
 -}
-module ActivityWriteHandlerSpec (spec, sent, withWritableDb, withFactory, withDb, buildFixture, uploadedConfig, create, cheese, keyOf, supplierPid, factoryKey, activitiesOf) where
+module ActivityWriteHandlerSpec (spec, sent, sentAsking, withWritableDb, withFactory, withDb, buildFixture, uploadedConfig, create, cheese, keyOf, supplierPid, factoryKey, activitiesOf) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Lens (at, (^.))
@@ -39,7 +39,7 @@ import qualified Data.Text.Encoding as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Network.HTTP.Types as HTTP
-import Network.Wai (defaultRequest, pathInfo, requestHeaders, requestMethod, setRequestBodyChunks)
+import Network.Wai (defaultRequest, pathInfo, queryString, requestHeaders, requestMethod, setRequestBodyChunks)
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import Servant (ServerError, errBody, errHTTPCode, getResponse, runHandler, serve)
 import SubstanceRegistry (Cas (..), readCas)
@@ -1189,10 +1189,14 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
 
 -- | The status and the body the engine answers a request to this address under @db@, sent without a network.
 sent :: AppEnv -> HTTP.Method -> [Text] -> Value -> IO (Int, BSL.ByteString)
-sent env verb address body = do
+sent env verb address = sentAsking env verb address []
+
+-- | The same, with the parameters after the question mark.
+sentAsking :: AppEnv -> HTTP.Method -> [Text] -> HTTP.QueryText -> Value -> IO (Int, BSL.ByteString)
+sentAsking env verb address asked body = do
     unread <- newIORef (BSL.toStrict (encode body))
     answer <- newIORef Nothing
-    let request = defaultRequest{requestMethod = verb, pathInfo = ["api", "v1", "db"] <> address, requestHeaders = [("Content-Type", "application/json")]}
+    let request = defaultRequest{requestMethod = verb, pathInfo = ["api", "v1", "db"] <> address, queryString = HTTP.queryTextToQuery asked, requestHeaders = [("Content-Type", "application/json")]}
     _ <- serve lcaAPI (lcaServer env) (setRequestBodyChunks (atomicModifyIORef' unread ("",)) request) $ \response ->
         ResponseReceived <$ writeIORef answer (Just response)
     readIORef answer >>= \case

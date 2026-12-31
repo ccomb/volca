@@ -216,3 +216,85 @@ data ChangedRowAPI = ChangedRowAPI
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ChangedRowAPI)
+
+-- | The lines of the recipe that a process of the model is computed from.
+data RecipeLinesAPI = RecipeLinesAPI
+    { rlaRecipe :: Text
+    , rlaVariant :: Text
+    , rlaLines :: [RecipeLineAPI]
+    -- ^ In the order of the recipe, a line repeated over a table once per row of it, and none for a line that an exception takes out. Two that reach the same supplier or flow are one line of the process, whose amount is their sum
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipeLinesAPI)
+
+data RecipeLineAPI = RecipeLineAPI
+    { liaLine :: Text
+    , liaFormula :: Maybe Text
+    -- ^ As the recipe writes it; null where it writes a number
+    , liaValue :: Double
+    , liaUnit :: Text
+    , liaCells :: [RecipeCellAPI]
+    -- ^ Every cell that the formula and the choice of the supplier or of the flow read, through the computed values too
+    , liaException :: Maybe LineExceptionAPI
+    -- ^ The exception that makes this line what it is for this process
+    , liaReaches :: Maybe LineReachesAPI
+    -- ^ What the line reaches, though its amount be zero; null when it is not counted
+    , liaNotCounted :: Maybe Text
+    -- ^ Why it is not counted
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipeLineAPI)
+
+data RecipeCellAPI = RecipeCellAPI
+    { ceaTable :: Text
+    -- ^ As a recipe names it, without the @.csv@ of its file
+    , ceaRow :: Maybe Text
+    -- ^ Its name, or its number in a table whose rows have none; null in a table of one row
+    , ceaColumn :: Text
+    , ceaValue :: Text
+    , ceaSources :: [Text]
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipeCellAPI)
+
+data LineExceptionAPI = LineExceptionAPI
+    { leaReason :: Text
+    , leaAdded :: Bool
+    -- ^ True when the recipe has no such line, false when the exception changes one of it
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped LineExceptionAPI)
+
+-- | What a line gives to its process.
+data LineReachesAPI = LineReachesAPI
+    { lraKind :: ReachedKind
+    , lraName :: Text
+    -- ^ The row of @suppliers.csv@ or of @flows.csv@, or the recipe that makes the supplier
+    , lraProcessId :: Maybe Text
+    -- ^ The supplier; null for an emission or a resource, and where a line of amount zero reaches a variant that no process is made of
+    , lraDatabase :: Maybe Text
+    -- ^ The database that holds the supplier; null for the one that holds the model
+    , lraFlowId :: Maybe UUID
+    -- ^ The flow; null for an input or a waste
+    , lraAmount :: Double
+    -- ^ In the unit of what it reaches, as the process counts it
+    , lraUnit :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped LineReachesAPI)
+
+-- | The kind of a line, on the wire as a recipe names it: @input@, @waste@, @emission@ or @resource@.
+data ReachedKind = ReachedInput | ReachedWaste | ReachedEmission | ReachedResource
+    deriving (Eq, Show, Generic)
+
+kindOptions :: Options
+kindOptions = defaultOptions{constructorTagModifier = map toLower . drop (length ("Reached" :: String))}
+
+instance ToJSON ReachedKind where
+    toJSON = genericToJSON kindOptions
+
+instance FromJSON ReachedKind where
+    parseJSON = genericParseJSON kindOptions
+
+instance ToSchema ReachedKind where
+    declareNamedSchema = genericDeclareNamedSchema (fromAesonOptions kindOptions)

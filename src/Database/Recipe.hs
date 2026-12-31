@@ -37,6 +37,17 @@ module Database.Recipe (
     Twice (..),
     Uncounted (..),
     NotCounted (..),
+
+    -- * Where its lines come from
+    originsOf,
+    Given (..),
+    CellRead (..),
+    Counted (..),
+    Reached (..),
+    Way (..),
+    Supplier (..),
+
+    -- * Words
     notCountedText,
 ) where
 
@@ -148,8 +159,19 @@ indexed book =
     rows :: Map TableName (Map RowKey TableRow)
     rows = M.map (\table -> M.fromList [(trName row, row) | row <- tbRows table]) (shTables sheets)
 
--- | What was read, with the sources of the cells it was read from, in the order they were met.
-newtype Sourced a = Sourced {sourced :: Known ([Text], a)}
+-- | A cell that was read, and the sources a person gave for it.
+data CellRead = CellRead
+    { crTable :: !TableName
+    , crRow :: !(Maybe RowKey)
+    -- ^ 'Nothing' in a table of one row, which nothing names.
+    , crColumn :: !ColumnName
+    , crValue :: !Text
+    , crSources :: ![Text]
+    }
+    deriving (Eq, Ord, Show)
+
+-- | What was read, with the cells it was read from, in the order they were met.
+newtype Sourced a = Sourced {sourced :: Known ([CellRead], a)}
     deriving stock (Functor)
 
 instance Applicative Sourced where
@@ -161,11 +183,11 @@ unsourced = Sourced . fmap pure
 
 infixl 1 `thenRead`
 
--- | A reading that needs what another one found, with the sources of both.
+-- | A reading that needs what another one found, with the cells of both.
 thenRead :: Sourced a -> (a -> Sourced b) -> Sourced b
 thenRead (Sourced a) next = Sourced (a `andThen` \(met, found) -> first (met <>) <$> sourced (next found))
 
-{- | Each reason and each source said once. A computed value may be read many
+{- | Each reason and each cell said once. A computed value may be read many
 times by another one, and that one by a third.
 -}
 once :: Sourced a -> Sourced a
@@ -174,7 +196,10 @@ once (Sourced a) = Sourced $ case a of
     Success (met, found) -> Success (nubOrd met, found)
 
 placeOf :: Indexed -> At -> Text
-placeOf model at = rowPlace (atTable at) (maybe Keyed tbShape (M.lookup (atTable at) (shTables (ixSheets model)))) (trName (atRow at))
+placeOf model at = rowPlace (atTable at) (shapeOf model at) (trName (atRow at))
+
+shapeOf :: Indexed -> At -> Shape
+shapeOf model at = maybe Keyed tbShape (M.lookup (atTable at) (shTables (ixSheets model)))
 
 {- | What a cell holds, once something is written in it. A source given for the cell
 stands in place of the one given for its whole column.
@@ -182,8 +207,14 @@ stands in place of the one given for its whole column.
 filledIn :: Indexed -> ColumnName -> At -> Sourced Text
 filledIn model column@(ColumnName name) at = case cellText column (trCells (atRow at)) of
     "" -> unsourced (blocked (placeOf model at <> ": " <> name <> " is empty"))
-    text -> Sourced (pure (foldMap NE.toList (sourceOf (Just (trName (atRow at))) <|> sourceOf Nothing), text))
+    text -> Sourced (pure ([CellRead{crTable = atTable at, crRow = named, crColumn = column, crValue = text, crSources = foldMap NE.toList (sourceOf (Just (trName (atRow at))) <|> sourceOf Nothing)}], text))
   where
+    named :: Maybe RowKey
+    named = case shapeOf model at of
+        Everywhere -> Nothing
+        Keyed -> Just (trName (atRow at))
+        Listed -> Just (trName (atRow at))
+
     sourceOf :: Maybe RowKey -> Maybe (NonEmpty Text)
     sourceOf row = M.lookup (SourcedCell (atTable at) row column) (shSources (ixSheets model))
 
@@ -437,12 +468,15 @@ noVariant (Variant (RecipeName recipe) (RowKey key)) = Blocking ("the model has 
 
 -- | One line of a recipe for one variant, or for one row of the list it repeats over.
 data Given = Given
-    { gvLine :: !RecipeLine
+    { gvLine :: !VariantLine
     , gvStated :: !Double
+    -- ^ In the unit of its line.
+    , gvCells :: ![CellRead]
+    -- ^ What its amount and what it reaches were read from, each cell once.
     , gvCounts :: !(Either NotCounted Counted)
     }
 
--- | What is reached, the amount in the unit it is counted in there, and where the numbers and the choice come from.
+-- | What is reached, the amount in the unit it is counted in there, and the sources of the cells read.
 data Counted = Counted
     { coReached :: !Reached
     , coAmount :: !Double
@@ -451,8 +485,9 @@ data Counted = Counted
 
 given :: Context -> RecipeName -> VariantLine -> Scope -> Known Given
 given context recipe written scope =
-    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((sources, (reached, stated)), unit) ->
-        Given line stated <$> traverse (counted sources stated unit) reached
+    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((read', (reached, stated)), unit) ->
+        let cells = nubOrd read'
+         in Given written stated cells <$> traverse (counted (concatMap crSources cells) stated unit) reached
   where
     line :: RecipeLine
     line = vlLine written
@@ -464,7 +499,7 @@ given context recipe written scope =
     said part = saidAt recipe (writtenAt part written)
 
     amount :: Sourced Double
-    amount = finite (said rlAmount "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
+    amount = finite (said rlAmount "the amount is not a finite number") (valueOf (cxModel context) scope (stFormula (rlAmount line)))
 
     -- The line is written in the unit of what it reaches, so the database need not record its own.
     convertible :: Known Text
@@ -562,6 +597,44 @@ spread worked = foldl' settle M.empty (map flattenSCC (stronglyConnComp [(varian
     ownReasons :: Worked -> [Blocking]
     ownReasons = either NE.toList (const []) . settled . wkProcess
 
+{- | Where each line of a process comes from, as its recipe states it, or what
+keeps the process from being computed. Read from the calculation of the process.
+-}
+originsOf :: Vocabulary -> RecipeBook -> Variant -> Either (NonEmpty Blocking) [Given]
+originsOf vocabulary book variant = case M.lookup variant (ixVariants model) of
+    Nothing -> Left (NE.singleton (noVariant variant))
+    Just (recipe, row) -> takenBack <$> settled (sequenceA (givenBy Context{cxVocabulary = vocabulary, cxModel = model, cxAsked = M.empty} variant recipe row))
+  where
+    model :: Indexed
+    model = indexed book
+
+-- | Every line of a recipe for one variant, a repeated one once per row of its list.
+givenBy :: Context -> Variant -> Recipe -> At -> [Known Given]
+givenBy context variant recipe row = [given context (vrRecipe variant) line at | line <- linesFor recipe (vrKey variant), at <- maybe [scope] (within (cxModel context) scope) (rlForEach (vlLine line))]
+  where
+    scope :: Scope
+    scope = scopeOf (cxModel context) (vrRecipe variant) recipe row
+
+-- | The lines that add up to one line of the process.
+meetingsOf :: [Given] -> Map Meeting (NonEmpty Counted)
+meetingsOf gives = groupInOrder [(meeting (coReached one), one) | Given{gvCounts = Right one} <- gives, coAmount one /= 0]
+
+-- | The same lines, those that take each other back giving nothing.
+takenBack :: [Given] -> [Given]
+takenBack gives = [one{gvCounts = gvCounts one >>= counts} | one <- gives]
+  where
+    counts :: Counted -> Either NotCounted Counted
+    counts one
+        | coAmount one /= 0 && meeting (coReached one) `M.member` cancelled = Left Cancelled
+        | otherwise = Right one
+
+    cancelled :: Map Meeting (NonEmpty Counted)
+    cancelled = M.filter cancels (meetingsOf gives)
+
+    -- The sum of 0.1, 0.2 and -0.3 is not zero for a computer.
+    cancels :: NonEmpty Counted -> Bool
+    cancels met = abs (sum (coAmount <$> met)) <= 1e-12 * sum (abs . coAmount <$> met)
+
 work :: Context -> Variant -> VariantAsked -> Worked
 work context variant asked = case M.lookup variant (ixVariants model) of
     Nothing -> Worked{wkProcess = failure (noVariant variant), wkBuysFrom = [], wkUncounted = [], wkTwice = []}
@@ -584,7 +657,7 @@ work context variant asked = case M.lookup variant (ixVariants model) of
                     <* refusing (concatMap NE.toList problems) ()
                     <*> traverse exchange [joined | one <- nubOrd (map (meeting . coReached) counted), Just joined <- [M.lookup one kept]]
             , wkBuysFrom = [bought | MeetSupplier _ (OfModel bought) <- M.keys kept]
-            , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = counts} <- gives, why <- leftOut cancelled counts]
+            , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = amount, ucUnit = rlUnit line} | Given{gvLine = VariantLine{vlLine = line}, gvStated = amount, gvCounts = Left why} <- gives]
             , wkTwice =
                 [ Twice{twVariant = variant, twAdded = one, twLine = other}
                 | (one, reached) <- takenBy
@@ -596,39 +669,27 @@ work context variant asked = case M.lookup variant (ixVariants model) of
         made :: RecipeProduct
         made = rcProduct recipe
 
-        scope :: Scope
-        scope = scopeOf model name recipe row
-
         problems :: [NonEmpty Blocking]
-        gives :: [Given]
-        (problems, gives) = partitionEithers [toEither (given context name line at) | line <- own, at <- maybe [scope] (within model scope) (rlForEach (vlLine line))]
+        stated :: [Given]
+        (problems, stated) = partitionEithers (map toEither (givenBy context variant recipe row))
 
-        own :: [VariantLine]
-        own = linesFor recipe (vrKey variant)
+        gives :: [Given]
+        gives = takenBack stated
 
         addedLines :: [LineName]
-        addedLines = [rlName line | VariantLine line (AddedBy _) <- own]
+        addedLines = [rlName line | Given{gvLine = VariantLine line (AddedBy _)} <- stated]
 
         takenBy :: [(LineName, Meeting)]
-        takenBy = [(rlName (gvLine one), meeting (coReached reached)) | one@Given{gvCounts = Right reached} <- gives]
+        takenBy = [(rlName (vlLine (gvLine one)), meeting (coReached reached)) | one@Given{gvCounts = Right reached} <- stated]
 
         counted :: [Counted]
         counted = [one | Given{gvCounts = Right one} <- gives]
 
-        cancelled, kept :: Map Meeting (NonEmpty Counted)
-        (cancelled, kept) = M.partition cancels (groupInOrder [(meeting (coReached one), one) | one <- counted, coAmount one /= 0])
+        kept :: Map Meeting (NonEmpty Counted)
+        kept = meetingsOf gives
 
     named :: VariantAsked -> Known ProcessRef
     named = either Failure Success . vaProcess
-
-    -- The sum of 0.1, 0.2 and -0.3 is not zero for a computer.
-    cancels :: NonEmpty Counted -> Bool
-    cancels met = abs (sum (coAmount <$> met)) <= 1e-12 * sum (abs . coAmount <$> met)
-
-    leftOut :: Map Meeting (NonEmpty Counted) -> Either NotCounted Counted -> [NotCounted]
-    leftOut cancelled = \case
-        Left why -> [why]
-        Right one -> [Cancelled | coAmount one /= 0, meeting (coReached one) `M.member` cancelled]
 
     -- The lines that meet, as one.
     exchange :: NonEmpty Counted -> Known Exchange

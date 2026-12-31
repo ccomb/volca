@@ -5,6 +5,7 @@ module RecipeSpec (spec) where
 
 import qualified Data.ByteString as BS
 import Data.Either (fromLeft)
+import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
@@ -240,6 +241,44 @@ spec = describe "Recipe" $ do
             made <- generated chainFiles >>= readyOf farmIn
             commentOf (prActivity compostRef) made `shouldBe` Nothing
 
+    describe "where the lines of a process come from" $ do
+        it "is the formula of each, its value, and each cell it read, once, with its source" $ do
+            origins <- originsFrom farmIn (sourced ["chain,IN organic,yield,kg/ha,Field survey 2025", "fertiliser,,n_content,,Analysis"])
+            map lineOf origins `shouldBe` [("fertilisers", Just "quantity / yield", "kg"), ("n2o", Just "total(fertiliser_use; quantity * fertiliser.n_content * ef_n2o) * 44/28 / yield", "kg")]
+            map (\one -> ((), gvStated one)) origins `shouldBeNear` [((), 5000 / 1700), ((), 5000 * 0.015 * 0.01 * 44 / 28 / 1700)]
+            foldMap gvCells (take 1 origins)
+                `shouldBe` [ CellRead "fertiliser_use" (Just "1") "fertiliser" "compost" []
+                           , CellRead "fertiliser" (Just "compost") "supplier" "compost" []
+                           , CellRead "fertiliser_use" (Just "1") "quantity" "5000" []
+                           , CellRead "chain" (Just "IN organic") "yield" "1700" ["Field survey 2025"]
+                           ]
+            [crSources cell | one <- origins, cell <- gvCells one, crColumn cell == "n_content"] `shouldBe` [["Analysis"]]
+
+        it "goes through what the recipe computes, down to the cells, each one once" $ do
+            origins <- originsFrom ginningIn chainFiles
+            [sort [column | CellRead{crColumn = ColumnName column} <- gvCells one] | one <- origins, vlName one == "lorry"]
+                `shouldBe` [["fibre", "haul_ginning", "lorry", "price_fibre", "price_seed", "seed"]]
+
+        it "is two answers for two lines that are one in the process, whose amounts add up to it" $ do
+            origins <- originsFrom farmIn (compost [("2", "kg"), ("0.001", "t")])
+            [(stText (rlAmount (vlLine (gvLine one))), gvStated one) | one <- take 2 origins] `shouldBe` [(Nothing, 2), (Nothing, 0.001)]
+            [((), coAmount counted) | Right counted <- map gvCounts (take 2 origins)] `shouldBeNear` [((), 2), ((), 1)]
+
+        it "says which exception made the line, and gives the formula of that one" $ do
+            origins <- originsFrom ginningIn (except ["line = \"lorry\"", "replace = { amount = \"2 * haul_ginning\" }"])
+            [(stText (rlAmount (vlLine (gvLine one))), stText (rlAmount before)) | one <- origins, ReplacedBy before _ <- [vlMade (gvLine one)]]
+                `shouldBe` [(Just "2 * haul_ginning", Just "haul_ginning * fibre_share / fibre")]
+
+        it "says why a line gives nothing, with the cell that says so" $ do
+            origins <- originsFrom ginningIn (seedFrom "none: bought ginned")
+            [(notCountedText why, [crColumn cell | cell <- gvCells one, crColumn cell == "seed_from"]) | one@Given{gvCounts = Left why} <- origins] `shouldBe` [("none: bought ginned", ["seed_from"])]
+            cancelled <- originsFrom farmIn (compost [("1", "kg"), ("-1", "kg")])
+            [() | Left Cancelled <- map gvCounts cancelled] `shouldBe` [(), ()]
+
+        it "is what blocks the process where it cannot be computed" $ do
+            book <- reading chainFiles
+            either (map blockingText . NE.toList) (const []) (originsOf vocabulary book ginningTr) `shouldBe` ["chain.csv, TR conventional: lpg_ginning is empty"]
+
     describe "an exception" $ do
         it "buys from another supplier for its variant, the amount as in the recipe" $ do
             made <- generated (except ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"])
@@ -323,6 +362,20 @@ refOf variant@(Variant (RecipeName recipe) (RowKey key)) = M.findWithDefault (Pr
 
 generated :: M.Map FileName Text -> IO Generated
 generated files = (\book -> generate vocabulary book (asked book)) <$> reading files
+
+originsFrom :: Variant -> M.Map FileName Text -> IO [Given]
+originsFrom variant files = do
+    book <- reading files
+    either (fail . show) pure (originsOf vocabulary book variant)
+
+vlName :: Given -> LineName
+vlName = rlName . vlLine . gvLine
+
+lineOf :: Given -> (LineName, Maybe Text, Text)
+lineOf one = (vlName one, stText (rlAmount line), rlUnit line)
+  where
+    line :: RecipeLine
+    line = vlLine (gvLine one)
 
 readyOf :: Variant -> Generated -> IO GeneratedProcess
 readyOf variant made = maybe (fail (show variant <> " is not ready: " <> show (blockedBy variant made))) pure (M.lookup variant (gnReady made))

@@ -47,6 +47,7 @@ module Database.RecipeFile (
     Recipe (..),
     RecipeProduct (..),
     RecipeLine (..),
+    Stated (..),
     LineTarget (..),
     Taken (..),
     Provider (..),
@@ -558,8 +559,16 @@ data RecipeLine = RecipeLine
     { rlName :: !LineName
     , rlForEach :: !(Maybe TableName)
     , rlTarget :: !LineTarget
-    , rlAmount :: !(FormulaOf RecipeLeaf)
+    , rlAmount :: !Stated
     , rlUnit :: !Text
+    }
+    deriving (Eq, Show)
+
+-- | An amount as a recipe states it.
+data Stated = Stated
+    { stText :: !(Maybe Text)
+    -- ^ The formula as it is written; 'Nothing' where a number stands in its place.
+    , stFormula :: !(FormulaOf RecipeLeaf)
     }
     deriving (Eq, Show)
 
@@ -738,6 +747,9 @@ formulaValue = \case
     TOML.String text -> first ((" does not read: " <>) . describeRefusal) (readRecipeFormula text)
     number -> either (const (Left " is not a formula")) (Right . Literal) (numberValue number)
 
+statedValue :: Reader Stated
+statedValue value = Stated (either (const Nothing) Just (textValue value)) <$> formulaValue value
+
 cellValue :: Reader CellRef
 cellValue =
     textValue >=> \text -> case T.splitOn "." text of
@@ -908,7 +920,7 @@ replaced :: RecipeLine -> Part -> Checked RecipeLine
 replaced line part =
     onlyKeys ["supplier", "flow", "amount", "unit"] part
         *> refusing [ptSays part "replace says nothing: give supplier, flow, amount or unit" | M.null (ptValues part)] ()
-        *> ((\target amount unit -> line{rlTarget = target, rlAmount = fromMaybe (rlAmount line) amount, rlUnit = fromMaybe (rlUnit line) unit}) <$> target' <*> optional formulaValue "amount" part <*> optional textValue "unit" part)
+        *> ((\target amount unit -> line{rlTarget = target, rlAmount = fromMaybe (rlAmount line) amount, rlUnit = fromMaybe (rlUnit line) unit}) <$> target' <*> optional statedValue "amount" part <*> optional textValue "unit" part)
   where
     target' :: Checked LineTarget
     target' = case rlTarget line of
@@ -929,7 +941,7 @@ added name part =
         Nothing -> failure (ptSays part ("kind is " <> kind <> ": write input, waste, emission or resource"))
         Just found ->
             onlyKeys ["kind", lkNamedBy found, "amount", "unit"] part
-                *> ((\reached amount unit -> RecipeLine{rlName = name, rlForEach = Nothing, rlTarget = reached, rlAmount = amount, rlUnit = unit}) . lkNamed found <$> needed textValue (lkNamedBy found) part <*> needed formulaValue "amount" part <*> needed textValue "unit" part)
+                *> ((\reached amount unit -> RecipeLine{rlName = name, rlForEach = Nothing, rlTarget = reached, rlAmount = amount, rlUnit = unit}) . lkNamed found <$> needed textValue (lkNamedBy found) part <*> needed statedValue "amount" part <*> needed textValue "unit" part)
 
 -- | A kind of line: what one is called, the keys it alone has, and what they say it reaches.
 data LineKind = LineKind
@@ -981,7 +993,7 @@ lineOf kind part =
                 <$> (LineName <$> needed textValue "line" part)
                 <*> (fmap TableName <$> optional textValue "for_each" part)
                 <*> lkTarget kind part
-                <*> needed formulaValue "amount" part
+                <*> needed statedValue "amount" part
                 <*> needed textValue "unit" part
            )
 
@@ -1486,7 +1498,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
         -- A line repeated over a list cannot be replaced.
         changes :: RecipeLine -> RecipeLine -> Survey
         changes new before =
-            (if rlAmount new == rlAmount before then mempty else formulaOver says [variants] (rlAmount new))
+            (if rlAmount new == rlAmount before then mempty else formulaOver says [variants] (stFormula (rlAmount new)))
                 <> (if rlTarget new == rlTarget before then mempty else target says [variants] (rlTarget new))
 
     line :: RecipeLine -> Survey
@@ -1498,7 +1510,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
         Just list -> entering says [variants] list over
       where
         over :: [TableName] -> Survey
-        over atHand = formulaOver says atHand (rlAmount one) <> target says atHand (rlTarget one)
+        over atHand = formulaOver says atHand (stFormula (rlAmount one)) <> target says atHand (rlTarget one)
 
     target :: (Text -> Problem) -> [TableName] -> LineTarget -> Survey
     target says atHand = \case
