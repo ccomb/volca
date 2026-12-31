@@ -1465,8 +1465,8 @@ description r = case r of
         \the model the database holds. Answer: says, each file as what it says, a \
         \form write_recipes takes back; variants, each with the process it makes, \
         \made (in the database today), waits and lines; choices, the suppliers that \
-        \no process or several answer, with those to choose from: write its id in \
-        \suppliers.csv; refusals, what would refuse the write. try_recipes gives the \
+        \no process or several answer, with those to choose from: write its id and \
+        \its database in suppliers.csv; refusals, what would refuse the write. try_recipes gives the \
         \scores."
     WriteRecipes ->
         T.concat
