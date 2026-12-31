@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- |
@@ -31,9 +32,15 @@ module Database.Rebuild (
     -- * The process model
     AdoptedFlows (..),
     RecipesWritten (..),
+    Transfer (..),
+    Moved (..),
+    takenIn,
+    keptIn,
+    onlyWritten,
     changesFrom,
     withChanges,
     applyRecipes,
+    applyTransfer,
     withAdopted,
     identityWords,
 
@@ -60,6 +67,7 @@ import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (AuthorContext (..), IdentityWords (..), ResolvedInsert (..), spelledBy)
 import Database.Block (Row (..), Written (..), askedFor, blockProducts, dividedProcesses, heldRows, partOfWhole, processName, productKey, refuseMade, rowActivity, rowActivityId, rowProducts, vocabularyOf, writtenOf)
+import Database.KeptProcess (KeptProcess, keptActivity)
 import Database.Line (ProcessTexts (..), lookupUnit, unitTable)
 import Database.MatrixBuild (
     InterningTables (..),
@@ -404,6 +412,34 @@ withChanges changes before = M.mapMaybe id (M.union changes (M.map Just before))
 instance Semigroup RecipesWritten where
     a <> b = RecipesWritten{rwFiles = M.union (rwFiles b) (rwFiles a), rwFlows = rwFlows a <> rwFlows b, rwMade = M.union (rwMade b) (rwMade a)}
 
+-- | A write of the model, with the processes that change sides with it.
+data Transfer = Transfer
+    { tnWritten :: !RecipesWritten
+    , tnMoved :: !(M.Map ProcessRef Moved)
+    }
+    deriving (Eq, Show)
+
+data Moved
+    = -- | Written by hand before, made by a variant from now on.
+      TakenOver
+    | -- | Made by a variant before, written by hand from now on.
+      KeptOut !KeptProcess
+    deriving (Eq, Show)
+
+onlyWritten :: RecipesWritten -> Transfer
+onlyWritten written = Transfer{tnWritten = written, tnMoved = M.empty}
+
+takenIn :: Transfer -> S.Set ProcessRef
+takenIn transfer = M.keysSet (tnMoved transfer) S.\\ M.keysSet (keptIn transfer)
+
+keptIn :: Transfer -> M.Map ProcessRef KeptProcess
+keptIn = M.mapMaybe kept . tnMoved
+  where
+    kept :: Moved -> Maybe KeptProcess
+    kept = \case
+        TakenOver -> Nothing
+        KeptOut process -> Just process
+
 {- | Put a written model in the database of the context, and compute its
 processes. Refused when the files mean nothing, when a variant that is made
 cannot be computed, or when its texts do not give the identifier it is made
@@ -411,13 +447,50 @@ under: it would be another process. What only protects the person who writes is
 not asked here ('Database.RecipeFile.judge').
 -}
 applyRecipes :: AuthorContext -> RecipesWritten -> Either Text Database
-applyRecipes ctx written = do
+applyRecipes ctx = applyTransfer ctx . onlyWritten
+
+{- | A write of the model that takes over processes written by hand, or that
+keeps some of those the model made. Refused, besides what refuses any write,
+when a process is not on the side it is said to leave, or not on the other one
+afterwards.
+-}
+applyTransfer :: AuthorContext -> Transfer -> Either Text Database
+applyTransfer ctx transfer = do
     book <- first (T.intercalate "; " . NE.toList) (readBook (withChanges (rwFiles written) (bookTexts (rsBook held))))
     let recipes = Recipes{rsBook = book, rsMade = byRecipe (withChanges (rwMade written) (M.fromList (madeVariants held)))}
     case misnamed ctx{acDb = db} recipes of
-        [] -> rebuildFromActivities (acUnitConfig ctx) db (writtenOf (acDb ctx)){wrRecipes = recipes}
+        [] -> do
+            refuse "is not written by hand" (S.filter ((`M.notMember` byHand) . productKey) taken)
+            refuse "is made by no variant" (taken S.\\ madeIn recipes)
+            refuse "was not made by the process model" (M.keysSet kept S.\\ madeIn held)
+            refuse "is still made by the process model" (M.keysSet kept `S.intersection` madeIn recipes)
+            rows <- M.traverseWithKey (keptActivity db) kept
+            rebuildFromActivities (acUnitConfig ctx) db before{wrProcesses = M.union (M.mapKeysMonotonic productKey rows) (M.withoutKeys byHand (S.map productKey taken)), wrRecipes = recipes}
         reasons@(_ : _) -> Left (T.intercalate "; " reasons)
   where
+    written :: RecipesWritten
+    written = tnWritten transfer
+
+    taken :: S.Set ProcessRef
+    taken = takenIn transfer
+
+    kept :: M.Map ProcessRef KeptProcess
+    kept = keptIn transfer
+
+    before :: Written
+    before = writtenOf (acDb ctx)
+
+    byHand :: M.Map (UUID, UUID) Activity
+    byHand = wrProcesses before
+
+    madeIn :: Recipes -> S.Set ProcessRef
+    madeIn = S.fromList . map snd . madeVariants
+
+    refuse :: Text -> S.Set ProcessRef -> Either Text ()
+    refuse what offenders
+        | S.null offenders = Right ()
+        | otherwise = Left (T.intercalate ", " (map processRefText (S.toList offenders)) <> " " <> what)
+
     held :: Recipes
     held = dbRecipes (acDb ctx)
 

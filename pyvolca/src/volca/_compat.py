@@ -41,7 +41,9 @@ revision only matter to a client that opted out of that check with
 
 KNOWN_WIRE = 170
 """The newest wire revision this pyvolca understands (revision 170 added the
-trial of a change of a process model, which ``try_recipes()`` asks for;
+trial of a change of a process model, which ``try_recipes()`` asks for, and
+the processes taken over by a model or kept out of it, which ``take_over`` and
+``keep`` name;
 revision 169 added the
 claim of a supplier that was found and recorded, which ``ClaimKind.RECORDED``
 names, the ``recorded_in_several`` and ``supplier_lost`` reasons of a gap

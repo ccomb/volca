@@ -27,6 +27,7 @@ import Database.Journal (nothingStated)
 import Database.Manager (CollectionName (..), DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), addDependencyToStaged, asideFor, carryTables, finalizeDatabase, loadDatabase, unloadDatabase)
 import Database.Recipe (Blocking (..))
 import Database.RecipeFile (FileName, RecipeName (..), RowKey (..), Variant (..))
+import Database.RecipeWrite (filesAlone)
 import FlowFactorsSpec (carbonDioxideIn, methodNamed)
 import Method.Types (MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
 import RecipeFixture
@@ -163,7 +164,7 @@ spec = describe "a change of a process model, tried" $ do
                 refused what = either refusalOf (const "tried") <$> tryModel manager what
             refused asking{taDatabase = "nowhere"} >>= (`shouldBe` "not loaded: nowhere")
             refused asking{taDatabase = "background"} >>= (`shouldBe` "not writable: background")
-            refused asking{taFiles = M.singleton "farm.toml" (Just "name = ")} >>= (`shouldSatisfy` T.isPrefixOf "malformed: ")
+            refused asking{taSent = filesAlone (M.singleton "farm.toml" (Just "name = "))} >>= (`shouldSatisfy` T.isPrefixOf "malformed: ")
             refused asking{taLimit = \n -> if n > 1 then Just (T.pack (show n) <> " processes") else Nothing} >>= (`shouldBe` "too many: 2 processes")
   where
     oneMore, oneMoreElsewhere, withMethane :: M.Map FileName Text
@@ -276,7 +277,7 @@ byRef :: [((ProcessRef, Activity), Double)] -> [(ProcessRef, Double)]
 byRef = map (first fst)
 
 writing :: DatabaseManager -> M.Map FileName Text -> IO ()
-writing manager files = built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just files}
+writing manager files = built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just files)}
 
 trying :: DatabaseManager -> M.Map FileName Text -> IO Trial
 trying manager files = do
@@ -288,7 +289,7 @@ trying manager files = do
         Left (NothingToTry why) -> fail (T.unpack (refusalMessage why))
 
 asked :: M.Map FileName Text -> TrialAsked
-asked files = TrialAsked{taDatabase = "model", taFiles = M.map Just files, taCollection = CollectionName "counted", taMethods = mcMethods counted, taLimit = const Nothing}
+asked files = TrialAsked{taDatabase = "model", taSent = filesAlone (M.map Just files), taCollection = CollectionName "counted", taMethods = mcMethods counted, taLimit = const Nothing}
 
 -- | One method that counts the methane too, under its name. Its factor by place is what makes a flow its tables do not know count for zero.
 inBothGases :: MethodCollection

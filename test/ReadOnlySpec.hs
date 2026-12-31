@@ -154,7 +154,7 @@ refusedHandlers =
     , ("supply-missing", run (supplyMissingHandler "nope" (SupplyMissingRequest "barley" Nothing "a_b" Nothing Nothing)))
     , ("edit-database-parameters", run (editDatabaseParametersHandler "nope" (ParametersEditRequest [] [] Nothing Nothing)))
     , ("edit-flows", run (editFlowsHandler "nope" (FlowsEditRequest [] [] Nothing Nothing)))
-    , ("write-recipes", run (writeRecipesHandler "nope" (RecipesWriteRequest M.empty Nothing Nothing)))
+    , ("write-recipes", run (writeRecipesHandler "nope" (RecipesWriteRequest M.empty Nothing Nothing Nothing Nothing)))
     , ("new-flow-factors", run (newFlowFactorsHandler "nope" (NewFlowsRequest [] Nothing Nothing)))
     , ("save-scenario", run (saveScenarioHandler "nope" "high salt" (ScenarioSaveRequest [])))
     , ("drop-scenario", run (dropScenarioHandler "nope" "high salt"))

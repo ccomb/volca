@@ -38,7 +38,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isAscii, isControl)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers)
-import Data.Foldable (asum, toList, traverse_)
+import Data.Foldable (asum, fold, toList, traverse_)
 import Data.Indexing (groupInOrder)
 import Data.Int (Int32)
 import qualified Data.JournalFile as JournalFile (Source)
@@ -68,6 +68,7 @@ import Database.Manager (DatabaseManager (..), DatabaseSetupInfo (..), LoadedDat
 import qualified Database.Manager as DM
 import Database.Quality (QualityOffender (..))
 import Database.RecipeFile (FileName (..))
+import Database.RecipeWrite (RecipesAsked (..))
 import Database.Requirements (ReleaseSubstitution)
 import Database.SystemModel (Traced (..), tracedRule)
 import Draw (Iteration (..), LineKey (..), Seed (..))
@@ -1837,7 +1838,7 @@ tryRecipesH dbName req = do
     let request =
             TrialAsked
                 { taDatabase = dbName
-                , taFiles = M.mapKeysMonotonic FileName (rtqFiles req)
+                , taSent = RecipesAsked{raFiles = M.mapKeysMonotonic FileName (rtqFiles req), raTakeOver = fold (rtqTakeOver req), raKeep = fold (rtqKeep req)}
                 , taCollection = DM.CollectionName (rtqCollection req)
                 , taMethods = methods
                 , taLimit = \processes -> Config.scoringRefusal hosting processes Nothing
@@ -2411,7 +2412,9 @@ does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 170: the trial of a change of a process model, @recipes/try@, which
-scores what a write of these files would change without writing it;
+scores what a write of these files would change without writing it, and the
+processes that change sides with a write, @takeOver@ and @keep@, listed in
+@takenOver@ and @kept@;
 revision 169: the claim of a line whose supplier was found and recorded,
 @ClaimRecorded@, with the identifier of that supplier and the database it was
 found in, @null@ for the one that holds the line, and the reasons

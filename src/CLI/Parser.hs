@@ -156,12 +156,18 @@ recipesParser :: Parser DatabaseAction
 recipesParser =
     subparser
         ( cmd "get" (DbRecipesGet <$> folderArgs "Folder to write the files in, made if it is not there" <*> flag KeepDiffering ReplaceDiffering (long "force" <> help "Replace a file of the folder that says something else")) "Write the files of the model in a folder"
-            <> cmd "try" (DbRecipesTry <$> folderArgs "Folder whose .csv and .toml files are tried" <*> textOpt "method" (Just 'm') "COLLECTION" "Method collection to score with") "Score what sending the files of a folder would change, before and after, and write nothing"
-            <> cmd "write" (DbRecipesWrite <$> folderArgs "Folder whose .csv and .toml files are sent" <*> optTextOpt "note" Nothing "TEXT" "Why, in a sentence, kept in the database's history") "Send the files of a folder, and compute the processes again. A file of the model that is not in the folder stays"
+            <> cmd "try" (DbRecipesTry <$> folderArgs "Folder whose .csv and .toml files are tried" <*> movedIds <*> textOpt "method" (Just 'm') "COLLECTION" "Method collection to score with") "Score what sending the files of a folder would change, before and after, and write nothing"
+            <> cmd "write" (DbRecipesWrite <$> folderArgs "Folder whose .csv and .toml files are sent" <*> movedIds <*> optTextOpt "note" Nothing "TEXT" "Why, in a sentence, kept in the database's history") "Send the files of a folder, and compute the processes again. A file of the model that is not in the folder stays"
         )
   where
     folderArgs :: String -> Parser DbFolder
     folderArgs what = DbFolder <$> textArg "NAME" "Name of the loaded database" <*> strArg "FOLDER" what
+
+    movedIds :: Parser MovedIds
+    movedIds =
+        MovedIds
+            <$> many (textOpt "take-over" Nothing "PROCESS_ID" "A process written by hand that the model makes from now on: it keeps its identifier and what buys it. Repeat it for several")
+            <*> many (textOpt "keep" Nothing "PROCESS_ID" "A process the model makes no more after this, to leave there as one written by hand, with the numbers it has now. Repeat it for several")
 
 -- | Copy arguments parser (positional SRC and NEW_NAME)
 copyArgsParser :: Parser DatabaseAction

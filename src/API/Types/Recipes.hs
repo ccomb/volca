@@ -22,6 +22,10 @@ processes that nothing blocks any more.
 -}
 data RecipesWriteRequest = RecipesWriteRequest
     { rwqFiles :: Map Text (Maybe Text)
+    , rwqTakeOver :: Maybe [Text]
+    -- ^ The identifiers of processes written by hand that a variant is to make from now on; each keeps its identifier and what buys it
+    , rwqKeep :: Maybe [Text]
+    -- ^ The identifiers of processes of the model whose variant leaves with this write, to stay as processes written by hand
     , rwqNote :: Maybe Text
     -- ^ Why the change was made, kept in the database's history
     , rwqSource :: Maybe Source
@@ -37,6 +41,8 @@ instance FromJSON RecipesWriteRequest where
 -- | Files of a process model to try, as a write would send them, and the method collection to score with.
 data RecipesTryRequest = RecipesTryRequest
     { rtqFiles :: Map Text (Maybe Text)
+    , rtqTakeOver :: Maybe [Text]
+    , rtqKeep :: Maybe [Text]
     , rtqCollection :: Text
     }
     deriving (Generic)
@@ -149,6 +155,10 @@ data RecipesAPI = RecipesAPI
     -- ^ The processes this write added
     , rcaRemoved :: [MadeVariantAPI]
     -- ^ The processes this write took out, their files no longer describing them
+    , rcaTakenOver :: [MadeVariantAPI]
+    -- ^ The processes written by hand that the model makes from now on
+    , rcaKept :: [MadeVariantAPI]
+    -- ^ The processes the model made that stay as if written by hand
     , rcaReady :: [VariantAPI]
     -- ^ In a reading, the processes a write would add
     , rcaBlocked :: [BlockedAPI]

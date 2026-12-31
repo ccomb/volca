@@ -70,7 +70,9 @@ import Database.Journal (
     Stated (..),
     noteText,
  )
-import Database.Rebuild (RecipesWritten (..), withChanges)
+import Database.KeptProcess (KeptProcess (..))
+import Database.Line (ProcessTexts (..))
+import Database.Rebuild (RecipesWritten (..), Transfer (..), keptIn, onlyWritten, takenIn, withChanges)
 import Database.RecipeFile (FileName (..), Variant)
 import SubstanceRegistry (casText, statedCas)
 import Types (
@@ -94,6 +96,7 @@ import Types (
     blockKeyText,
     locationCode,
     parseProcessRef,
+    processRefText,
     propertyName,
  )
 
@@ -173,6 +176,7 @@ describeJournal namer = snd . mapAccumL line M.empty
 madeSince :: JournalOp -> M.Map Variant ProcessRef -> M.Map Variant ProcessRef
 madeSince = \case
     RecipesChanged written -> withChanges (rwMade written)
+    RecipesTransferred transfer -> withChanges (rwMade (tnWritten transfer))
     Created _ -> id
     Replaced _ _ -> id
     Deleted _ -> id
@@ -206,12 +210,29 @@ describeOp namer madeBefore op = case op of
     ProductsSet change ->
         ("Changed the products of " <> activityNamed namer (pcProcess change), describeProducts (pcBefore change) (pcProducts change))
     RecipesChanged written ->
+        wrote (onlyWritten written)
+    RecipesTransferred transfer ->
+        wrote transfer
+  where
+    wrote :: Transfer -> (Text, [Text])
+    wrote transfer =
         ( "Wrote the process model" <> naming ": " (M.keys (M.filter isJust (rwFiles written)))
         , ["Removed the " <> (if M.size gone == 1 then "file" else "files") <> naming " " (M.keys gone) | let gone = M.filter isNothing (rwFiles written), not (M.null gone)]
-            <> tally "Made" (now S.\\ earlier)
-            <> tally "Removed" (earlier S.\\ now)
+            <> tally "Made" ((now S.\\ earlier) S.\\ taken)
+            <> tally "Removed" ((earlier S.\\ now) S.\\ M.keysSet kept)
+            <> ["Took over " <> activityNamed namer (processRefText ref) <> ", written by hand before" | ref <- S.toAscList taken]
+            <> ["Kept " <> titled (ptName texts) (ptPlace texts) <> " as a process written by hand" | KeptProcess{kpTexts = texts} <- M.elems kept]
         )
-  where
+      where
+        written :: RecipesWritten
+        written = tnWritten transfer
+
+        taken :: S.Set ProcessRef
+        taken = takenIn transfer
+
+        kept :: M.Map ProcessRef KeptProcess
+        kept = keptIn transfer
+
     -- By process: a recipe under another file name makes the same ones.
     earlier, now :: S.Set ProcessRef
     earlier = S.fromList (M.elems madeBefore)

@@ -57,6 +57,7 @@ module Database.Journal (
     JournalEvent,
     Change (..),
     JournalOp (..),
+    recipesOp,
     CreatedProcess (..),
     ProductsChange (..),
     productsSet,
@@ -171,19 +172,26 @@ import Database.Author (
     writtenHere,
  )
 import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowActivityId, rowsOf, writtenOf, writtenRow)
+import Database.KeptProcess (KeptLine (..), KeptProcess (..))
+import Database.Line (ProcessTexts (..), Quantity (..))
 import Database.Rebuild (
     AdoptedFlows (..),
+    Moved (..),
     RecipesWritten (..),
+    Transfer (..),
     applyRecipes,
+    applyTransfer,
     changeProducts,
     deleteActivitiesWith,
     insertActivities,
+    keptIn,
     processKey,
     rebuildFromActivities,
     replaceActivities,
     resolveProcess,
+    takenIn,
  )
-import Database.RecipeFile (FlowRow (..), byRecipe, byVariant, refiledBook)
+import Database.RecipeFile (FlowRow (..), SupplierHome (..), Taken (..), byRecipe, byVariant, refiledBook)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, statedCas, validCas)
@@ -430,7 +438,18 @@ data JournalOp
       ProductsSet !ProductsChange
     | -- | The files of the process model written, with the processes that this makes or removes.
       RecipesChanged !RecipesWritten
+    | {- | The same, when processes change sides with the write. It is never
+      merged with another write: a process taken out of the model holds what the
+      model gave at that moment.
+      -}
+      RecipesTransferred !Transfer
     deriving (Eq, Show)
+
+-- | A write of the model as the journal records it: it has one spelling when no process changes sides.
+recipesOp :: Transfer -> JournalOp
+recipesOp transfer
+    | M.null (tnMoved transfer) = RecipesChanged (tnWritten transfer)
+    | otherwise = RecipesTransferred transfer
 
 -- ---------------------------------------------------------------------------
 -- The file
@@ -604,6 +623,7 @@ applyNumbered ctx = foldM applyRun (acDb ctx) . runs . NE.toList
         FlowsEdited _ -> []
         ProductsSet change -> map apUnit (NE.toList (productsOf (pcProducts change)))
         RecipesChanged _ -> []
+        RecipesTransferred _ -> []
     insertsOf :: Database -> NumberedEdit -> Either Failure [ResolvedInsert]
     insertsOf db edit =
         first (Failure (pure (eNumbered edit))) (editedInserts ctx{acDb = db} (eTarget edit) (eLines edit))
@@ -668,6 +688,7 @@ runs = \case
         FlowsEdited _ -> Nothing
         ProductsSet _ -> Nothing
         RecipesChanged _ -> Nothing
+        RecipesTransferred _ -> Nothing
     editedActivity :: NumberedEdit -> Maybe UUID.UUID
     editedActivity edit = (prActivity <$> parseProcessRef (eTarget edit)) <|> UUID.fromText (eTarget edit)
 
@@ -721,6 +742,7 @@ applyOne ctx = \case
             then changeProducts (acUnitConfig ctx) (npInsert new) (acDb ctx)
             else Left (drift (NE.toList (pcWritten change)) (NE.toList minted))
     RecipesChanged written -> applyRecipes ctx written
+    RecipesTransferred transfer -> applyTransfer ctx transfer
   where
     keysOf :: Minted -> NonEmpty Text
     keysOf = fmap processRefText . miProducts
@@ -882,6 +904,7 @@ opName = \case
     FlowsEdited _ -> "flows"
     ProductsSet _ -> "setProducts"
     RecipesChanged _ -> "recipes"
+    RecipesTransferred _ -> "transfer"
 
 -- ---------------------------------------------------------------------------
 -- Codec
@@ -928,7 +951,14 @@ databaseOpFields = \case
         ["op" .= ("setProducts" :: Text), "target" .= pcProcess change, "written" .= pcWritten change, "before" .= object (productsJSON (pcBefore change))]
             <> productsJSON (pcProducts change)
     RecipesChanged written ->
-        ["op" .= ("recipes" :: Text), "files" .= rwFiles written, "made" .= byRecipe (M.map (fmap processRefText) (rwMade written))]
+        ("op" .= ("recipes" :: Text)) : writtenPairs written
+    RecipesTransferred transfer ->
+        ["op" .= ("transfer" :: Text), "taken" .= map processRefText (S.toAscList (takenIn transfer)), "kept" .= [keptJSON ref kept | (ref, kept) <- M.toAscList (keptIn transfer)]]
+            <> writtenPairs (tnWritten transfer)
+  where
+    writtenPairs :: RecipesWritten -> [Pair]
+    writtenPairs written =
+        ["files" .= rwFiles written, "made" .= byRecipe (M.map (fmap processRefText) (rwMade written))]
             <> adoptedPairs (rwFlows written)
 
 {- | The verb of a write, another one when a process states something about
@@ -959,11 +989,73 @@ databaseParseOp o =
         "setProducts" ->
             ProductsSet <$> (ProductsChange <$> o .: "target" <*> parseProducts o <*> o .: "written" <*> (o .: "before" >>= withObject "the products before" parseProducts))
         "recipes" ->
-            RecipesChanged <$> (RecipesWritten <$> o .: "files" <*> parseAdopted o <*> (o .: "made" >>= fmap byVariant . traverse (traverse (traverse processIn))))
+            RecipesChanged <$> parseRecipes
+        "transfer" -> do
+            taken <- o .: "taken" >>= traverse processIn
+            kept <- o .: "kept" >>= traverse parseKept
+            let moved = M.fromList ([(ref, TakenOver) | ref <- taken] <> map (second KeptOut) kept)
+            if M.null moved || M.size moved < length taken + length kept
+                then fail "the line moves processes in or out of the process model, and names none, or one twice"
+                else RecipesTransferred . (`Transfer` moved) <$> parseRecipes
         other -> fail ("unknown journal operation: " <> T.unpack other)
   where
-    processIn :: Text -> Parser ProcessRef
-    processIn raw = maybe (fail ("not a process id: " <> T.unpack raw)) pure (parseProcessRef raw)
+    parseRecipes :: Parser RecipesWritten
+    parseRecipes = RecipesWritten <$> o .: "files" <*> parseAdopted o <*> (o .: "made" >>= fmap byVariant . traverse (traverse (traverse processIn)))
+
+processIn :: Text -> Parser ProcessRef
+processIn raw = maybe (fail ("not a process id: " <> T.unpack raw)) pure (parseProcessRef raw)
+
+-- | A process taken out of the model: what it says of itself, and each line with what it was computed to.
+keptJSON :: ProcessRef -> KeptProcess -> Value
+keptJSON ref kept =
+    object $
+        ["process" .= processRefText ref, "name" .= ptName texts, "location" .= ptPlace texts, "amount" .= kpAmount kept, "unit" .= UUID.toText (kpUnit kept), "lines" .= map keptLine (kpLines kept)]
+            <> ["description" .= ptDescription texts | not (null (ptDescription texts))]
+            <> ["states" .= map (object . entryFields "kind") (ptEntries texts) | not (null (ptEntries texts))]
+  where
+    texts :: ProcessTexts
+    texts = kpTexts kept
+
+    keptLine :: KeptLine -> Value
+    keptLine = \case
+        KeptSupply taken home supplier quantity ->
+            object $
+                [takenKey taken .= processRefText supplier, "amount" .= quAmount quantity, "unit" .= UUID.toText (quUnit quantity)]
+                    <> ["database" .= home | home /= Here]
+                    <> commentPair (quComment quantity)
+        KeptFlow direction flow amount comment ->
+            object (["flow" .= UUID.toText flow, "direction" .= directionText direction, "amount" .= amount] <> commentPair comment)
+
+    commentPair :: Maybe Text -> [Pair]
+    commentPair comment = ["comment" .= said | Just said <- [comment]]
+
+takenKey :: Taken -> Key
+takenKey = \case
+    AsInput -> "input"
+    AsWaste -> "waste"
+
+parseKept :: Value -> Parser (ProcessRef, KeptProcess)
+parseKept = withObject "a process taken out of the process model" $ \o -> do
+    ref <- o .: "process" >>= processIn
+    texts <- ProcessTexts <$> o .: "name" <*> o .: "location" <*> o .:? "description" .!= [] <*> (o .:? "states" .!= [] >>= traverse parseStated)
+    kept <- KeptProcess texts <$> o .: "amount" <*> (o .: "unit" >>= flowIn) <*> (o .: "lines" >>= traverse (withObject "a line" line))
+    pure (ref, kept)
+  where
+    line :: Object -> Parser KeptLine
+    line o
+        | KM.member (takenKey AsInput) o = supply AsInput o
+        | KM.member (takenKey AsWaste) o = supply AsWaste o
+        | otherwise = flow o
+
+    supply :: Taken -> Object -> Parser KeptLine
+    supply taken o =
+        KeptSupply taken
+            <$> o .:? "database" .!= Here
+            <*> (o .: takenKey taken >>= processIn)
+            <*> (Quantity <$> o .: "amount" <*> (o .: "unit" >>= flowIn) <*> o .:? "comment")
+
+    flow :: Object -> Parser KeptLine
+    flow o = KeptFlow <$> (o .: "direction" >>= parseDirection) <*> (o .: "flow" >>= flowIn) <*> o .: "amount" <*> o .:? "comment"
 
 {- | The flows and the units a write of the process model brought in. A list is
 left out when it brought none, and so is what a flow does not state.
@@ -1321,12 +1413,12 @@ parseActivity = withObject "authored activity" $ \o -> do
             , aaExchanges = exchanges
             , aaEntries = entries
             }
-  where
-    parseStated :: Value -> Parser ActivityEntry
-    parseStated = withObject "stated value" $ \o -> do
-        word <- o .: "kind"
-        kind <- maybe (fail ("unknown kind of stated value: " <> T.unpack word)) pure (parseKind word)
-        parseEntry kind o
+
+parseStated :: Value -> Parser ActivityEntry
+parseStated = withObject "stated value" $ \o -> do
+    word <- o .: "kind"
+    kind <- maybe (fail ("unknown kind of stated value: " <> T.unpack word)) pure (parseKind word)
+    parseEntry kind o
 
 -- | A stated activity's line: its exchange, marked when the person typed its amount, as an added line is.
 lineJSON :: AuthoredLine -> Value

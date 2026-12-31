@@ -123,7 +123,7 @@ import Database.Manager (
     workPackage,
  )
 import Database.Rebuild (insertActivities)
-import Database.RecipeWrite (RecipesReport (..))
+import Database.RecipeWrite (RecipesReport (..), filesAlone)
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), getDatabaseUploadsDir, metaVersion, readUploadMeta, writeUploadMeta)
@@ -2173,7 +2173,7 @@ holdsModelOf db wanted = do
 -- | The uploaded database once a model that buys its electricity is written into it.
 storedCold :: DatabaseManager -> IO Database
 storedCold manager = do
-    written <- writeRecipes manager "bafu-like" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just (M.insert "suppliers.csv" suppliers (coldStore "wind"))}
+    written <- writeRecipes manager "bafu-like" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just (M.insert "suppliers.csv" suppliers (coldStore "wind")))}
     fmap (M.size . rtMade) (first refusalMessage written) `shouldBe` Right 1
     uploadHeld manager
   where
@@ -2262,6 +2262,7 @@ opTarget = \case
     FlowsEdited _ -> Nothing
     ProductsSet change -> Just (pcProcess change)
     RecipesChanged _ -> Nothing
+    RecipesTransferred _ -> Nothing
 
 deleteLineFor :: Text -> Text
 deleteLineFor target =

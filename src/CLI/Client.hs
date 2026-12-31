@@ -27,6 +27,7 @@ module CLI.Client (
     exportAsk,
     formatApiError,
     savedIn,
+    movedFields,
 ) where
 
 import API.Auth (headerPassword)
@@ -40,7 +41,7 @@ import Control.Exception (IOException, displayException, try)
 import Control.Monad (when)
 import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
-import Data.Aeson.Types (Parser, parseEither, parseMaybe, withObject)
+import Data.Aeson.Types (Pair, Parser, parseEither, parseMaybe, withObject)
 import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -203,15 +204,15 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             notHeld <- fillModelFolder differing (dfFolder at) kept >>= orStop . first T.unpack
             mapM_ (reportProgress Warning . T.unpack) (notHeldLines notHeld)
             output fmt jp (savedIn at answer)
-        Database (DbRecipesTry at collection) -> do
+        Database (DbRecipesTry at moved collection) -> do
             requireEngineWire mgr rc 170 "recipes try"
             files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack
-            answer <- apiPost mgr rc (recipesPath at ++ "/try") (object ["files" .= files, "collection" .= collection]) >>= orStop
+            answer <- apiPost mgr rc (recipesPath at ++ "/try") (object (["files" .= files, "collection" .= collection] <> movedFields moved)) >>= orStop
             output fmt jp (Right answer)
-        Database (DbRecipesWrite at note) -> do
-            requireEngineWire mgr rc 169 "recipes write"
+        Database (DbRecipesWrite at moved note) -> do
+            requireEngineWire mgr rc (if null (movedFields moved) then 169 else 170) "recipes write"
             files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack
-            answer <- apiPost mgr rc (recipesPath at) (object ["files" .= files, "note" .= note]) >>= orStop
+            answer <- apiPost mgr rc (recipesPath at) (object (["files" .= files, "note" .= note] <> movedFields moved)) >>= orStop
             kept <- orStop (modelFiles answer)
             mapM_ (reportProgress Warning . T.unpack) (sinceSentLines at (sinceSent files kept))
             output fmt jp (withoutFiles answer)
@@ -319,6 +320,10 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         -- REPL, where the line is simply not one of its commands. Saying so
         -- and carrying on, rather than ending the session over it.
         Dump _ -> reportError "A dump command writes to stdout; run it outside the REPL."
+
+-- | Left out when empty: an engine that knows neither list takes the rest.
+movedFields :: MovedIds -> [Pair]
+movedFields moved = ["takeOver" .= miTakeOver moved | not (null (miTakeOver moved))] <> ["keep" .= miKeep moved | not (null (miKeep moved))]
 
 recipesPath :: DbFolder -> String
 recipesPath at = dbPath (dfDb at) ++ "/recipes"

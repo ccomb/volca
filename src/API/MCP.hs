@@ -50,11 +50,13 @@ import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQ
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, nameAdded, nameChosen)
 import Database.Block (resolveRow, resolvedActivity)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
-import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteVerb (..), createDatabase, databaseHistory, databaseRecipes, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, setProducts, supplyMissing, writeActivities, writeRecipes)
+import Database.Edit (JudgedWrite (..), MissingRequest (..), RecipesSent (..), WriteRefusal, WriteVerb (..), createDatabase, databaseHistory, databaseRecipes, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, setProducts, supplyMissing, writeActivities, writeRecipes)
 import Database.Journal (statedFrom)
 import Database.Line (isUsableAmount)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
+import Database.RecipeFile (FileName (..))
+import Database.RecipeWrite (RecipesAsked (..))
 import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveScenario)
 import qualified Impact
 import Impact.Ranking (Ranked (..), RowCut (..), rankRows, rowCut)
@@ -63,7 +65,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesSent, recipesToAPI, writeReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses, briefTrial)
 import API.MCP.CategoryName (categoryNamed)
@@ -3398,9 +3400,11 @@ callTryRecipes :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap 
 callTryRecipes dbManager mHosting rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     files <- except (filesOf args)
+    takeOver <- except (parseArrayArg "take_over" Nothing args)
+    keep <- except (parseArrayArg "keep" Nothing args)
     collection <- except (requireText "collection" args)
     brief <- except (briefAsked args)
-    told <- ExceptT (first batchErrorMsg <$> BI.runRecipeTrial dbManager mHosting dbName RecipesTryRequest{rtqFiles = files, rtqCollection = collection})
+    told <- ExceptT (first batchErrorMsg <$> BI.runRecipeTrial dbManager mHosting dbName RecipesTryRequest{rtqFiles = files, rtqTakeOver = Just takeOver, rtqKeep = Just keep, rtqCollection = collection})
     return $ toolSuccessJson rid (if brief then briefTrial told else toJSON told)
 
 -- | The files of a process model a tool was given.
@@ -3414,8 +3418,10 @@ callWriteRecipes :: DatabaseManager -> Origin -> Maybe Text -> RequestId -> KeyM
 callWriteRecipes dbManager origin mBaseUrl rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     files <- except (filesOf args)
+    takeOver <- except (parseArrayArg "take_over" Nothing args)
+    keep <- except (parseArrayArg "keep" Nothing args)
     stated <- except (statedFrom <$> optionalText "note" args <*> optionalSource args)
-    told <- ExceptT (first refusalMessage <$> writeRecipes dbManager dbName origin (recipesSent stated files))
+    told <- ExceptT (first refusalMessage <$> writeRecipes dbManager dbName origin RecipesSent{stStated = stated, stAsked = RecipesAsked{raFiles = M.mapKeysMonotonic FileName files, raTakeOver = takeOver, raKeep = keep}})
     return $ toolSuccessJson rid (processPages mBaseUrl dbName (overObject (KM.delete "files") (toJSON (recipesToAPI told))))
 
 callDatabaseHistory :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value

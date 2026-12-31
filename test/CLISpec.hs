@@ -12,12 +12,13 @@ import System.Exit (ExitCode (..))
 import Test.Hspec
 
 import API.Types.Database (FlowsLike (..))
-import CLI.Client (ClientEnv (..), ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), RemoteConfig (..), apiGet, buildQuery, contributionPath, dbPath, exportAsk, exportWarnings, jsonReply, newClientManager, remoteConfig, requireWire, resolveImpactTarget)
+import API.Types.Recipes (RecipesTryRequest (..), RecipesWriteRequest (..))
+import CLI.Client (ClientEnv (..), ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), RemoteConfig (..), apiGet, buildQuery, contributionPath, dbPath, exportAsk, exportWarnings, jsonReply, movedFields, newClientManager, remoteConfig, requireWire, resolveImpactTarget)
 import CLI.Command (missingDatabase)
 import CLI.Parser (cliParserInfo)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), defaultConfig)
-import Data.Aeson (object, (.=))
+import Data.Aeson (eitherDecode, encode, object, (.=))
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Either (fromLeft, isLeft, isRight)
@@ -219,16 +220,24 @@ spec = do
             cmd <- parseCmd ["database", "edit-exchanges", "mine", "--process-id", "a_b", "--from", "edits.json"]
             cmd `shouldBe` Database (DbEditExchanges (DbActivityArgs "mine" "a_b" "edits.json"))
 
+        it "names the processes that change sides as the engine reads them, in a write and in a trial" $ do
+            let said = "files" .= object ["place.csv" .= ("place\nIN\n" :: T.Text)] : movedFields (MovedIds ["a_b"] ["c_d"])
+            fmap (\sent -> (rwqTakeOver sent, rwqKeep sent)) (eitherDecode (encode (object said))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
+            fmap (\sent -> (rtqTakeOver sent, rtqKeep sent)) (eitherDecode (encode (object (("collection" .= ("EF 3.1" :: T.Text)) : said)))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
+
         it "parses `database recipes get NAME FOLDER`, which writes over nothing unless forced" $ do
             parseCmd ["database", "recipes", "get", "mydb", "here"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") KeepDiffering)
             parseCmd ["database", "recipes", "get", "mydb", "here", "--force"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") ReplaceDiffering)
 
         it "parses `database recipes try NAME FOLDER --method COLLECTION`" $
-            parseCmd ["database", "recipes", "try", "mydb", "here", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") "EF 3.1")
+            parseCmd ["database", "recipes", "try", "mydb", "here", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") (MovedIds [] []) "EF 3.1")
 
         it "parses `database recipes write NAME FOLDER [--note WHY]`" $ do
-            parseCmd ["database", "recipes", "write", "mydb", "here"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") Nothing)
-            parseCmd ["database", "recipes", "write", "mydb", "here", "--note", "survey 2026"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (Just "survey 2026"))
+            parseCmd ["database", "recipes", "write", "mydb", "here"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (MovedIds [] []) Nothing)
+            parseCmd ["database", "recipes", "write", "mydb", "here", "--note", "survey 2026"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (MovedIds [] []) (Just "survey 2026"))
+        it "parses the processes that change sides, as many as named" $ do
+            parseCmd ["database", "recipes", "write", "mydb", "here", "--take-over", "a_b", "--take-over", "c_d", "--keep", "e_f"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (MovedIds ["a_b", "c_d"] ["e_f"]) Nothing)
+            parseCmd ["database", "recipes", "try", "mydb", "here", "--keep", "e_f", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") (MovedIds [] ["e_f"]) "EF 3.1")
 
         it "parses `database upload FILE --name NAME`" $ do
             cmd <- parseCmd ["database", "upload", "db.7z", "--name", "My DB"]

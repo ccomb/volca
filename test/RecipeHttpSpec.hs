@@ -91,6 +91,37 @@ spec = describe "a process model over HTTP" $ do
             (_, told) <- sent (envOf manager) "GET" ["model", "history"] Null
             body told `shouldSatisfy` T.isInfixOf "Bought ginned"
 
+    it "moves the processes named between the hand and the model, and says which" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            let farm = processRefText (minted "farm" "IN organic")
+                ginning = processRefText (minted "ginning" "IN organic")
+                moved field answer = KM.lookup field =<< decode answer
+                both = Just (toJSON [variantMade "farm" "IN organic", variantMade "ginning" "IN organic"])
+            (status, kept) <- posting manager (("keep" .= [farm, ginning]) : files withoutOrganic)
+            (status, moved "kept" kept, moved "removed" kept) `shouldBe` (200, both, Just (toJSON ([] :: [Value])))
+            told <- calling manager Nothing "write_recipes" ["files" .= named chainFiles, "take_over" .= [farm, ginning]]
+            (KM.lookup "takenOver" told, KM.lookup "made" told) `shouldBe` (both, Just (toJSON ([] :: [Value])))
+            again <- calling manager Nothing "write_recipes" ["files" .= named withoutOrganic, "keep" .= [farm, ginning]]
+            KM.lookup "kept" again `shouldBe` both
+            (_, taken) <- posting manager (("takeOver" .= [farm, ginning]) : files chainFiles)
+            moved "takenOver" taken `shouldBe` both
+            (misspelt, why) <- posting manager (("take_over" .= [farm]) : files chainFiles)
+            (misspelt, "unknown fields: [\"take_over\"]" `T.isInfixOf` body why) `shouldBe` (400, True)
+
+    it "tries the same moves, in words an engine that knows none of them refuses" $
+        withCounted $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            let farm = processRefText (minted "farm" "IN organic")
+                ginning = processRefText (minted "ginning" "IN organic")
+                keeping = "keep" .= [farm, ginning]
+                keptIn answer = KM.lookup "kept" =<< (\case Object write -> Just write; _ -> Nothing) =<< KM.lookup "write" answer
+                both = Just (toJSON [variantMade "farm" "IN organic", variantMade "ginning" "IN organic"])
+            (status, answer) <- trying manager (keeping : tried withoutOrganic)
+            (status, keptIn =<< decode answer) `shouldBe` (200, both)
+            keptIn <$> calling manager Nothing "try_recipes" ["files" .= named withoutOrganic, keeping, "collection" .= ("counted" :: Text)] `shouldReturn` both
+            fst <$> trying manager (("kept" .= [farm]) : tried withoutOrganic) `shouldReturn` 400
+
     it "takes out the file sent as null" $
         withEmptyModel $ \manager -> do
             _ <- posting manager (files sentFiles)
@@ -340,7 +371,7 @@ spec = describe "a process model over HTTP" $ do
 
     -- Every list of an answer that has nothing to say.
     silent :: [(KM.Key, Value)]
-    silent = [field .= ([] :: [Value]) | field <- ["made", "removed", "ready", "blocked", "uncounted", "lost", "elsewhere", "several", "changed", "warnings"]]
+    silent = [field .= ([] :: [Value]) | field <- ["made", "removed", "takenOver", "kept", "ready", "blocked", "uncounted", "lost", "elsewhere", "several", "changed", "warnings"]]
 
     history :: DatabaseManager -> IO BL.ByteString
     history manager = snd <$> sent (envOf manager) "GET" ["model", "history"] Null

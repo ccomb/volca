@@ -2491,7 +2491,7 @@ answers 403 to every request reading it. Each entry is
 email domain. Empty when nothing is asked, and against an engine older
 than wire revision 78.
 
-##### `Client.try_recipes(files: Mapping[str, str | None], collection: str, *, db_name: str | None = None) -> dict`
+##### `Client.try_recipes(files: Mapping[str, str | None], collection: str, *, take_over: Sequence[str] = (), keep: Sequence[str] = (), db_name: str | None = None) -> dict`
 
 What a write of these files would change, scored and not written::
 
@@ -2500,7 +2500,8 @@ What a write of these files would change, scored and not written::
         one["variant"], one["fate"]  # ("north", "changes")
         one["before"]["scores"], one["after"]["scores"]
 
-``files`` are those of `write_recipes`, and ``collection`` the
+``files``, ``take_over`` and ``keep`` are those of
+`write_recipes`, and ``collection`` the
 method collection to score with. ``processes`` holds each process of
 the model that would appear, leave, change or stop, and those that buy
 from one of them, each with its ``exchanges`` and its ``scores``
@@ -2636,7 +2637,7 @@ Client-level state with the original; only ``db`` is overridden.
 New fields added to `Client.__init__` propagate automatically
 (no manual mirror to keep in sync).
 
-##### `Client.write_recipes(files: Mapping[str, str | None], *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+##### `Client.write_recipes(files: Mapping[str, str | None], *, take_over: Sequence[str] = (), keep: Sequence[str] = (), note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
 
 Write files of the process model of the database, by name, and
 compute its processes again::
@@ -2655,6 +2656,14 @@ A row that lacks a value is no failure: its process is not made, and
 and ``several`` (the suppliers no longer where they were found),
 ``changed`` (the rows that name something else than before),
 ``warnings``, and ``files``, with the identifiers the engine found.
+
+``take_over`` names, by ``process_id``, processes written by hand that
+a row of the model makes from now on under the same name, place,
+product and unit; ``keep`` names processes the model makes no more
+after this write, to stay as processes written by hand with the
+numbers they have now. Each keeps its identifier and what buys it, and
+the answer lists them in ``takenOver`` and ``kept``. Either needs wire
+revision 170.
 
 ``note`` and ``source`` are those of `edit_exchanges`. Needs
 wire revision 169.

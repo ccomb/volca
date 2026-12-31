@@ -166,6 +166,7 @@ import Database.Journal (
     journalStamp,
     productsSet,
     readJournal,
+    recipesOp,
     writeAppliedStamp,
  )
 import qualified Database.Loader as Loader
@@ -202,9 +203,9 @@ import Database.Manager (
     withReservedName,
     withRuntime,
  )
-import Database.Rebuild (RecipesWritten, processKey, resolveProcess)
-import Database.RecipeFile (FileName, Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
-import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesReport (..), WriteContext (..), planRecipes, readRecipes)
+import Database.Rebuild (Transfer, processKey, resolveProcess)
+import Database.RecipeFile (Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
+import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), WriteContext (..), planRecipes, readRecipes)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -1190,10 +1191,10 @@ writeThrough mutate manager dbName stated verb authored =
             WholeRow _ _ -> Just (SeveralWritten (rowText row) (productsIn row))
             ProcessRow _ _ -> Nothing
 
--- | The files of a process model as a person sends them, 'Nothing' for one to remove, and what they say of the change.
+-- | What a person sends to write in a process model, and what they say of the change.
 data RecipesSent = RecipesSent
     { stStated :: !Stated
-    , stFiles :: !(M.Map FileName (Maybe Text))
+    , stAsked :: !RecipesAsked
     }
 
 {- | Write files of a process model into a database, and compute its processes
@@ -1210,13 +1211,13 @@ writeRecipes manager dbName origin sent =
                 | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
                 | otherwise -> do
                     given <- writeContext manager (ldDatabase loaded)
-                    either (pure . Left . Malformed . NE.toList) commit (planRecipes given (stFiles sent))
+                    either (pure . Left . Malformed . NE.toList) commit (planRecipes given (stAsked sent))
   where
     commit :: RecipePlan -> IO (Either WriteRefusal RecipesReport)
     commit plan = bimap WriteFailed (told (plReport plan)) <$> maybe (pure (Right [])) record (plWritten plan)
 
-    record :: RecipesWritten -> IO (Either Text [Text])
-    record written = fmap moWarnings <$> mutateReserved manager dbName origin (pure (Change (stStated sent) (RecipesChanged written)))
+    record :: Transfer -> IO (Either Text [Text])
+    record written = fmap moWarnings <$> mutateReserved manager dbName origin (pure (Change (stStated sent) (recipesOp written)))
 
     told :: RecipesReport -> [Text] -> RecipesReport
     told report warnings = report{rtWarnings = rtWarnings report <> warnings}
