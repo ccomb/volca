@@ -390,6 +390,27 @@ study.set_products(whole, factory.products, "wet mass")
 
 State the amounts for the whole factory, never divided: the engine shares them between the products. `whole` reads the factory as you wrote it, and `edit_exchanges(whole, ...)` corrects one of its lines once for every product. Ask a score of the process of a product, such as `sugar`.
 
+## Write a family of processes
+
+> *I have one inventory to write for thirty countries: how do I avoid thirty processes to keep alike?*
+
+Write it once as a recipe, with the figures of each country in a table, and send the files:
+
+```python
+from pathlib import Path
+
+study = c.use("cotton")      # a database of your own, loaded
+files = {path.name: path.read_text(encoding="utf-8") for path in Path("cotton-model").iterdir()}
+told = study.write_recipes(files)
+
+for one in told["made"]:
+    print(one["recipe"], one["variant"], one["processId"])
+for wait in told["blocked"]:
+    print("waits:", wait["reason"])
+```
+
+[Process models](https://www.volca.run/docs/guides/process-models/) follows an example from its first file to the move to another release of its background.
+
 ## Handle errors
 
 > *The activity doesn't exist, the engine is down, or the request is malformed: what do I catch?*

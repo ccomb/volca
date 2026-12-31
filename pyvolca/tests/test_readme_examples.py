@@ -45,9 +45,13 @@ def test_all_runnable_blocks_execute(readme_namespace: dict, tmp_path: Path, mon
 
     Earlier blocks (e.g. ``plants = c.search_activities(...)``) define names
     that later blocks reference. A failure in any block fails the test.
-    A block writing a file writes it in a temporary directory.
+    A block writing a file writes it in a temporary directory, which holds
+    the folder one block reads the files of a process model from.
     """
     monkeypatch.chdir(tmp_path)
+    model = tmp_path / "cotton-model"
+    model.mkdir()
+    (model / "farm.csv").write_text("farm,yield\nIN,1500\n", encoding="utf-8")
     blocks = _runnable_blocks(README.read_text(encoding="utf-8"))
     for i, block in enumerate(blocks, start=1):
         try:
