@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 168** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 169** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -477,6 +477,9 @@ Brightway export writes a row bought from another database (wire
 revision 71).
 ``DATASET_NUMBER``: the number the supplier dataset is published under,
 as EcoSpold 1 writes it.
+``RECORDED``: the supplier that was found and recorded, by its
+identifier and the database it was found in; the line buys from that one
+or from nothing (wire revision 169).
 
 ### `Client`
 
@@ -1602,7 +1605,9 @@ has no such split, and the engine refuses it.
 Setup status of a staged or loaded database (``DatabaseSetupInfo``).
 
 Key fields: ``isReady`` (can it be finalized/loaded), ``missingSuppliers``
-and ``unresolvedLinks`` (unmet cross-database links), ``dependencies``
+and ``unresolvedLinks`` (unmet cross-database links), ``lostSuppliers``
+(inputs whose supplier was recorded and is gone: they refuse a score,
+and keep no database from being ready; wire revision 169), ``dependencies``
 (declared deps), ``dataPath`` / ``availablePaths`` (the selected data
 file and the alternatives, see `set_data_path`), ``completeness``,
 and ``supplierAmbiguities``: the inputs several activities of one
@@ -1982,7 +1987,15 @@ otherwise. It changes nothing on a SimaPro, ILCD or EcoSpold 1
 database, whose lines already take their supplier's sign.
 Returns the
 ``RelinkResponse`` dict (``{"dbName", "unresolvedBefore",
-"unresolvedAfter", "crossDBLinks", "dependsOn"}``).
+"unresolvedAfter", "crossDBLinks", "dependsOn"}``). Since wire revision
+169 it also says what became of the suppliers a process model recorded,
+by the key of their row: ``kept``, those the mapping names and does not
+move, being found by their identifier alone; ``elsewhere``, those found
+in another database than the one recorded
+(``{"supplier", "database"}``), whose amounts may differ; ``several``,
+those that several databases hold and the one recorded does not
+(``{"supplier", "databases"}``); and ``lost``, those no database holds
+any more.
 
 ##### `Client.relink_from_file(dep_db: str, mapping_path: str, db_name: str | None = None) -> dict`
 
@@ -5696,7 +5709,9 @@ what it resolved to; this is the claim itself, which linking never
 rewrites, so a reader can tell what the file asked for from what the
 engine found. ``value`` is the identifier, name or dataset number the
 claim carries, and is ``None`` for `ClaimKind.PRODUCT`, which names
-the supplier by the product row and carries nothing else.
+the supplier by the product row and carries nothing else. ``database`` is
+the one a `ClaimKind.RECORDED` supplier was found in, ``None`` when
+it is the database that holds the line, and ``None`` for every other kind.
 
 Wire revision 23; ``None`` on a technosphere exchange from an older engine.
 
@@ -5704,6 +5719,7 @@ Wire revision 23; ``None`` on a technosphere exchange from an older engine.
 |-------|------|---------|
 | `kind` | `ClaimKind` | _required_ |
 | `value` | `str \| int \| None` | None |
+| `database` | `str \| None` | None |
 
 ### `SupplyChain`
 

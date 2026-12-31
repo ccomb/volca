@@ -140,7 +140,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntry)
-import Database.Block (Row (..), blockProducts, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
+import Database.Block (ResolvedRow (..), Row (..), blockProducts, heldRows, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
 import Database.Line (ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, isUsableAmount, lookupUnit, productFlowOf, productLine, recordsSpelling, sameUnit, supplierLine, treatmentLine, unitRefusal, unitTable, unitsMeant)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
@@ -209,6 +209,7 @@ import Types (
     propertyName,
     referenceSignOf,
     spreadAround,
+    statedSupplier,
     withAmount,
     withFormula,
     withSpread,
@@ -908,14 +909,14 @@ stillConsumed :: Database -> Row -> Row -> [Text]
 stillConsumed db before after =
     [ told one more (productName (dbTechFlows db) gone)
     | gone <- map exchangeFlowId (filter (not . stays) (productLines (rowActivity before)))
-    , one : more <- [nub (map (processName . rowActivity) (filter (any (takes gone) . nonPlainExchanges . rowActivity) others))]
+    , one : more <- [nub (map processName (filter (any (takes gone) . nonPlainExchanges) others))]
     ]
   where
     stays :: Exchange -> Bool
     stays line = or [exchangeFlowId new == exchangeFlowId line && signum (exchangeAmount new) == signum (exchangeAmount line) | new <- productLines (rowActivity after)]
 
-    others :: [Row]
-    others = filter ((/= rowActivityId before) . rowActivityId) (rowsOf (writtenOf db))
+    others :: [Activity]
+    others = [act | ((activity, _), act) <- M.toList (heldRows db), activity /= rowActivityId before]
 
     takes :: UUID -> Exchange -> Bool
     takes product' ex = exchangeFlowId ex == product' && consumes (rowActivityId before) ex
@@ -1732,28 +1733,28 @@ isBiosphereFlow flowId = \case
 
 isInputFrom :: ProviderKey -> Exchange -> Bool
 isInputFrom key = \case
-    TechnosphereExchange{techRole = Input, techActivityLinkId = a, techFlowId = f} -> matchesProvider key a f
+    ex@TechnosphereExchange{techRole = Input, techFlowId = f} -> matchesProvider key (statedSupplier ex) f
     TechnosphereExchange{} -> False
     BiosphereExchange{} -> False
     WasteExchange{} -> False
 
 isWasteOutputTo :: ProviderKey -> Exchange -> Bool
 isWasteOutputTo key = \case
-    WasteExchange{waIsInput = False, waActivityLinkId = a, waFlowId = f} -> matchesProvider key a f
+    ex@WasteExchange{waIsInput = False, waFlowId = f} -> matchesProvider key (statedSupplier ex) f
     WasteExchange{} -> False
     TechnosphereExchange{} -> False
     BiosphereExchange{} -> False
 
 isUnlinkedInputOf :: UUID -> Maybe ExchangeLocation -> Exchange -> Bool
 isUnlinkedInputOf flowId location = \case
-    TechnosphereExchange{techRole = Input, techActivityLinkId = Nothing, techFlowId = f, techLocation = l} -> f == flowId && atLocation location l
+    ex@TechnosphereExchange{techRole = Input, techFlowId = f, techLocation = l} -> isNothing (statedSupplier ex) && f == flowId && atLocation location l
     TechnosphereExchange{} -> False
     BiosphereExchange{} -> False
     WasteExchange{} -> False
 
 isUnlinkedWasteOutputOf :: UUID -> Maybe ExchangeLocation -> Exchange -> Bool
 isUnlinkedWasteOutputOf flowId location = \case
-    WasteExchange{waIsInput = False, waActivityLinkId = Nothing, waFlowId = f, waLocation = l} -> f == flowId && atLocation location l
+    ex@WasteExchange{waIsInput = False, waFlowId = f, waLocation = l} -> isNothing (statedSupplier ex) && f == flowId && atLocation location l
     WasteExchange{} -> False
     TechnosphereExchange{} -> False
     BiosphereExchange{} -> False
@@ -1768,11 +1769,11 @@ by it changes both or is refused.
 -}
 lineSelector :: Exchange -> Maybe ExchangeSelector
 lineSelector = \case
-    TechnosphereExchange{techRole = Input, techActivityLinkId = link, techFlowId = f, techLocation = l} ->
-        Just (maybe (SelectUnlinkedInput f (Just l)) (\a -> SelectInput (providerText a f)) link)
+    ex@TechnosphereExchange{techRole = Input, techFlowId = f, techLocation = l} ->
+        Just (maybe (SelectUnlinkedInput f (Just l)) (\a -> SelectInput (providerText a f)) (statedSupplier ex))
     TechnosphereExchange{} -> Nothing
-    WasteExchange{waIsInput = False, waActivityLinkId = link, waFlowId = f, waLocation = l} ->
-        Just (maybe (SelectUnlinkedWaste f (Just l)) (\a -> SelectWaste (providerText a f)) link)
+    ex@WasteExchange{waIsInput = False, waFlowId = f, waLocation = l} ->
+        Just (maybe (SelectUnlinkedWaste f (Just l)) (\a -> SelectWaste (providerText a f)) (statedSupplier ex))
     WasteExchange{} -> Nothing
     BiosphereExchange{bioFlowId = f} -> Just (SelectBiosphere f)
   where
@@ -1780,7 +1781,7 @@ lineSelector = \case
     providerText a f = processRefText (ProcessRef a f)
 
 {- | A provider named either way the engine accepts one. Matched against the
-link the exchange already carries rather than resolved in the database, so a
+supplier the exchange already states rather than resolved in the database, so a
 provider living in a dependency – or one that has gone missing since the
 import – is still addressable.
 -}
@@ -2150,7 +2151,7 @@ data Supplier = Supplier
     { supKey :: ProcessRef
     , supUnit :: SupplierUnit
     -- ^ the unit a line from this provider meets in the matrix, if any.
-    , supHome :: SupplierHome
+    , supHome :: ProviderHome
     -- ^ which database the provider was found in, and what has to be copied out of it.
     }
 
@@ -2205,7 +2206,7 @@ that database names a process whose product flow it never declared. That is a
 malformed database rather than an impossible one, so it is a state here and
 'adoptTechFlow' says which of the two it is.
 -}
-data SupplierHome
+data ProviderHome
     = OwnDatabase
     | Dependency (Maybe (TechnosphereFlow, Text))
 
@@ -2217,10 +2218,10 @@ resolveSupplier ctx provider =
   where
     -- The first database in the list is the one being written, and the rest
     -- are its dependencies; only those oblige a flow to be copied in.
-    foreign' :: SupplierHome
+    foreign' :: ProviderHome
     foreign' = Dependency Nothing
 
-    inDatabase :: (SupplierHome, Database) -> Maybe Supplier
+    inDatabase :: (ProviderHome, Database) -> Maybe Supplier
     inDatabase (home, db) = do
         pid <- resolveProcess db provider
         key <- dbProcessIdTable db V.!? fromIntegral pid
@@ -2243,8 +2244,9 @@ resolveSupplier ctx provider =
 wholeSupplier :: AuthorContext -> Text -> Maybe Text
 wholeSupplier ctx provider = case listToMaybe [(db, row) | db <- contextDbs ctx, Just row <- [resolveRow db provider]] of
     Nothing -> Nothing
-    Just (_, ProcessRow _ _) -> Nothing
-    Just (db, WholeRow activity block) ->
+    Just (_, MadeRow _) -> Nothing
+    Just (_, WrittenRow (ProcessRow _ _)) -> Nothing
+    Just (db, WrittenRow (WholeRow activity block)) ->
         let products = blockProducts activity block
          in Just $
                 provider

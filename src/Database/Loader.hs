@@ -70,6 +70,8 @@ module Database.Loader (
     gapEdgesForLoaded,
     gapEdgesOfProcesses,
     gapReasons,
+    lostDemands,
+    lostDemandsInPreparation,
     gapReportForLoaded,
     gapReportInPreparation,
 
@@ -121,7 +123,7 @@ import Data.Char (toLower)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder)
-import Data.List (intercalate, sort, sortBy, sortOn)
+import Data.List (intercalate, mapAccumL, partition, sort, sortBy, sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 
@@ -130,7 +132,7 @@ import qualified Data.Map as M
 -- per dataset) is real, and the lazy API would stack one unforced merge per
 -- occurrence, holding every superseded record until something forced the chain.
 import qualified Data.Map.Strict as MS
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
 import qualified Data.Set as S
@@ -171,6 +173,7 @@ import Database.CrossLinking (
     directionFactor,
     emptyAliasMap,
     extractBracketedLocation,
+    findRecordedSupplier,
     findSupplierByActivityProduct,
     findSupplierInIndexedDBs,
     findWasteTreatmentAcrossDatabases,
@@ -180,6 +183,7 @@ import Database.CrossLinking (
  )
 import Database.MatrixBuild (findProducer, wholeBlockSupplier)
 import Database.Patch (applyExchangePatches, describeExchangePatch)
+import Database.RecipeFile (DatabaseName (..), SupplierHome (..))
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (ParsedDataset (..), distributeFiles)
 import EcoSpold.Parser1 (streamParseAllDatasetsFromFile1)
@@ -812,6 +816,10 @@ History of manual bumps:
 - 130: a Brightway line repeating its product in its name column buys from the
      activity of that name, where the first maker of the product took it.
      Nothing changes type.
+- 131: SupplierClaim gained ClaimRecorded, the supplier a line was recorded
+     with and the database it was found in, LinkBlocker RecordedInSeveral, and
+     SupplierRequest the supplier recorded. Database gained dbRecipes, its
+     process model and the variants of it that are made.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -819,7 +827,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 130
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 131
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
@@ -1690,6 +1698,8 @@ fixExchangeLinkByName :: UC.UnitConfig -> UnitDB -> NameOnlyIndex -> TechFlowDB 
 -- An input already answered keeps its supplier: a file read by name links none,
 -- and a database built from another keeps the links that one made.
 fixExchangeLinkByName _ _ _ _ _ ex@TechnosphereExchange{techActivityLinkId = Just _} = (ex, mempty{usTotalLinks = 1, usFoundLinks = 1})
+-- One whose supplier was recorded buys from that very process: its name is not asked.
+fixExchangeLinkByName _ _ _ _ _ ex@TechnosphereExchange{techSupplierClaim = ClaimRecorded _} = (ex, mempty{usTotalLinks = 1, usMissingLinks = 1})
 fixExchangeLinkByName unitConfig unitDB idx techFlowDb consumerName ex@TechnosphereExchange{techFlowId = fid, techRole = role, techSupplierClaim = claim, techLocation = loc}
     | role == Input || role == ReferenceInput || role == AvoidedProduct =
         case M.lookup fid techFlowDb of
@@ -1735,6 +1745,7 @@ claimedNumber = \case
     ClaimByDatasetNumber n -> Just n
     ClaimByProduct -> Nothing
     ClaimById _ -> Nothing
+    ClaimRecorded _ -> Nothing
     ClaimByName _ -> Nothing
     ClaimByNameAlone _ -> Nothing
 
@@ -1750,6 +1761,7 @@ name it carries like any other.
 claimsAnActivityUUID :: SupplierClaim -> Bool
 claimsAnActivityUUID = \case
     ClaimById _ -> True
+    ClaimRecorded _ -> True
     ClaimByDatasetNumber _ -> False
     ClaimByProduct -> False
     ClaimByName _ -> False
@@ -2583,8 +2595,8 @@ relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases
 
 {- | Supplier demands a dependency answers, counted as demands rather than as
 links. A link stands for one demand at most, so several links made at one
-demand site answer no more than the demands made there, and a waste output
-naming no treatment answers none: it is no demand ('isSupplierDemand'). Counting the links instead
+demand site answer no more than the demands made there ('unansweredBy'), and a
+waste output naming no treatment is no demand ('isSupplierDemand'). Counting the links instead
 let a database with as many such links as unanswered demands report itself
 complete and ready, while the impact routes refused it.
 
@@ -2595,21 +2607,42 @@ asking for the same product at the same consumer.
 -}
 countAnsweredDemands :: SimpleDatabase -> [CrossDBLink] -> Int
 countAnsweredDemands db links =
-    sum [min n (M.findWithDefault 0 site covered) | (site, n) <- M.toList demands]
+    sum [length asked - length (unansweredBy id (M.findWithDefault [] site linksAt) (NE.toList asked)) | (site, asked) <- M.toList demands]
   where
-    covered :: M.Map DemandSite Int
-    covered = crossDBCoveredCounts (filter ((/= 0) . cdlCoefficient) links)
+    linksAt :: M.Map DemandSite [UUID.UUID]
+    linksAt = suppliersBySite (filter ((/= 0) . cdlCoefficient) links)
 
-    demands :: M.Map DemandSite Int
+    demands :: M.Map DemandSite (NE.NonEmpty (Maybe RecordedSupplier))
     demands =
-        M.fromListWith
-            (+)
-            [ (exchangeDemandSite (uncurry ProcessRef key) ex, 1 :: Int)
+        groupInOrder
+            [ (exchangeDemandSite (uncurry ProcessRef key) ex, claimedRecord (exchangeSupplierClaim ex))
             | (key, act) <- M.toList (sdbActivities db)
             , ex <- nonPlainExchanges act
             , isSupplierDemand ex
             , not (hasInternalProducer db ex)
             ]
+
+-- | The suppliers the links of each site go to.
+suppliersBySite :: [CrossDBLink] -> M.Map DemandSite [UUID.UUID]
+suppliersBySite links = NE.toList <$> groupInOrder [(linkDemandSite l, cdlSupplierActUUID l) | l <- links]
+
+{- | Of the demands made at one site, those left once the links that go from it
+to these suppliers have answered. A demand whose supplier was recorded is
+answered by a link to that very supplier and by no other: of two electricities
+bought at one site, the one left unsupplied is the one whose supplier is lost.
+The links left answer as many of the other demands, the first ones read.
+-}
+unansweredBy :: forall demand. (demand -> Maybe RecordedSupplier) -> [UUID.UUID] -> [demand] -> [demand]
+unansweredBy recordedOf suppliers demands = catMaybes unmet <> drop (length left) others
+  where
+    (recorded, others) = partition (isJust . recordedOf) demands
+    (left, unmet) = mapAccumL takeOwn suppliers recorded
+
+    -- The links left once this demand has taken the one to its own supplier, and the demand when there is none.
+    takeOwn :: [UUID.UUID] -> demand -> ([UUID.UUID], Maybe demand)
+    takeOwn links demand = case break ((== (rsActivity <$> recordedOf demand)) . Just) links of
+        (before, _ : after) -> (before <> after, Nothing)
+        (_, []) -> (links, Just demand)
 
 -- | Count supplier demands with no resolved internal producer.
 countUnlinkedExchanges :: SimpleDatabase -> Int
@@ -2696,7 +2729,8 @@ Sharing 'answeredHere' with the gap report keeps this honest with the matrix: an
 routes is not dangling, however its activity link looks. Subtracting per-site cross-DB
 coverage ('crossDBCoveredCounts') keeps it honest the other way: once the
 matching background is loaded, a UUID- or attribute-resolved input is supplied,
-not missing.
+not missing. A supplier that was recorded is no name to look for either:
+'lostDemands' says it is gone.
 -}
 collectDanglingProductNames :: Database -> M.Map T.Text Int
 collectDanglingProductNames db =
@@ -2708,21 +2742,22 @@ collectDanglingProductNames db =
         , isSupplierDemand ex
         , not (answeredHere db ex)
         , claimsAnActivityUUID (exchangeSupplierClaim ex)
+        , isNothing (claimedRecord (exchangeSupplierClaim ex))
         , Just name <- [demandedName (dbTechFlows db) (dbWasteFlows db) ex]
         ]
 
 {- | The lines of a loaded database that one row of the missing-supplier table
 counts: the demands for this product, naming this supplier activity (or none),
 that nothing answers. They are read from what the table is built from, so a
-row's lines are its own. A line naming its supplier by identity is answered
-when a cross-DB link at its site goes to that very activity. A line naming it
-otherwise is unsupplied when the linker recorded a refusal for its request and
-the cross-DB links do not cover its site entirely. A line of a whole process is
-given once, as the whole states it, under one of its products.
-
-shortcut: a request carries no unit and a link names no line, so where one
-line of a request was linked and another refused at the same site, both are
-returned; the edit then judges each against the supplier chosen.
+row's lines are its own. A line whose supplier is recorded is none of them: it
+is corrected where it was recorded. A line naming its supplier by identity is
+answered when a cross-DB link at its site goes to that very activity. A line
+naming it otherwise is unsupplied when the linker recorded a refusal for its
+request and the cross-DB links do not cover its site entirely. A line of a
+whole process is given once, as the whole states it, under one of its
+products. shortcut: a request carries no unit and a link names no line, so
+where one line of a request was linked and another refused at the same site,
+both are returned; the edit then judges each against the supplier chosen.
 -}
 unsuppliedDemands :: Database -> T.Text -> Maybe T.Text -> [(ProcessRef, Exchange)]
 unsuppliedDemands db wanted named =
@@ -2740,6 +2775,7 @@ unsuppliedDemands db wanted named =
         , not (answeredHere db ex)
         , demandedName (dbTechFlows db) (dbWasteFlows db) ex == Just wanted
         , claimedName (exchangeSupplierClaim ex) == named
+        , isNothing (claimedRecord (exchangeSupplierClaim ex))
         ]
     unsupplied :: DemandSite -> Exchange -> Bool
     unsupplied site ex = case claimedId (exchangeSupplierClaim ex) of
@@ -2768,6 +2804,7 @@ collectStagedDanglingProductNames db links =
         , isSupplierDemand ex
         , not (hasInternalProducer db ex)
         , claimsAnActivityUUID (exchangeSupplierClaim ex)
+        , isNothing (claimedRecord (exchangeSupplierClaim ex))
         , Just name <- [demandedName (sdbTechFlows db) (sdbWasteFlows db) ex]
         ]
 
@@ -2794,6 +2831,10 @@ data GapReason
       internally unlinked one is a genuine gap.
       -}
       GapWasteInput
+    | {- | A supplier that was recorded, in this database or the one named, and
+      that no database holds any more.
+      -}
+      GapLostSupplier !SupplierHome
     deriving (Show, Eq)
 
 -- | One consumer edge left unsupplied – the unit of the supplier-gap report.
@@ -2801,6 +2842,8 @@ data GapEdge = GapEdge
     { gapFlowName :: !T.Text
     , gapSupplierActivity :: !(Maybe T.Text)
     -- ^ The supplier activity the demand named, when it named one by name
+    , gapRecorded :: !(Maybe RecordedSupplier)
+    -- ^ The supplier recorded for the demand, when it was
     , gapLocation :: !T.Text
     -- ^ Effective requested location ("" when the demand names none)
     , gapUnit :: !T.Text
@@ -2822,9 +2865,7 @@ data GapConsumer = GapConsumer
     }
     deriving (Show, Eq)
 
-{- | Aggregate over one (flow name, supplier activity, location, unit) key of
-the gap report. Unit is part of the key so 'geDemandSum' never mixes units.
--}
+-- | Aggregate over one 'GapKey' of the gap report.
 data GapEntry = GapEntry
     { geFlowName :: !T.Text
     , geSupplierActivity :: !(Maybe T.Text)
@@ -2852,7 +2893,7 @@ data GapReport = GapReport
     deriving (Show, Eq)
 
 {- | Shared gap-edge scan: every supplier demand with no internal producer,
-minus per-site cross-DB coverage. The per-site accounting mirrors
+minus per-site cross-DB coverage ('unansweredBy'). The accounting mirrors
 'tallyDangling' (count-based: a partially covered site drops its covered
 occurrences in scan order), so edge counts stay consistent with the dangling
 scans.
@@ -2864,10 +2905,12 @@ gapEdgesWith ::
     CrossDBLinkingStats ->
     [GapEdge]
 gapEdgesWith hasProducer db links stats =
-    concatMap surplus (M.toList bySite)
+    concat [unansweredBy gapRecorded (M.findWithDefault [] site suppliersAt) edges | (site, edges) <- M.toList bySite]
   where
-    covered = crossDBCoveredCounts links
-    surplus (site, es) = drop (M.findWithDefault 0 site covered) es
+    suppliersAt :: M.Map DemandSite [UUID.UUID]
+    suppliersAt = suppliersBySite links
+
+    bySite :: M.Map DemandSite [GapEdge]
     bySite =
         NE.toList
             <$> groupInOrder
@@ -2893,8 +2936,9 @@ mkGapEdge ::
 mkGapEdge db stats consumer ex = case ex of
     TechnosphereExchange{} -> Just (demandEdge (flowNameOr tfName (sdbTechFlows db)))
     -- A waste naming its treatment, sent as an input or an output, is a demand on it ('findExchangeCrossDBLink').
-    WasteExchange{waSupplierClaim = ClaimById _} -> Just (demandEdge (flowNameOr wfName (sdbWasteFlows db)))
-    WasteExchange{} -> Just (edge (flowNameOr wfName (sdbWasteFlows db)) GapWasteInput)
+    WasteExchange{waSupplierClaim = claim}
+        | claimsAnActivityUUID claim -> Just (demandEdge (flowNameOr wfName (sdbWasteFlows db)))
+        | otherwise -> Just (edge (flowNameOr wfName (sdbWasteFlows db)) GapWasteInput)
     BiosphereExchange{} -> Nothing
   where
     -- An input naming its supplier by identity has a refusal on record only
@@ -2904,19 +2948,21 @@ mkGapEdge db stats consumer ex = case ex of
         edge name $ case recordedReasons (supplierRequest name (exchangeSupplierClaim ex) (exchangeStatedLocation ex)) of
             Just reasons -> GapBlocked reasons
             Nothing
+                | Just supplier <- claimedRecord (exchangeSupplierClaim ex) -> GapLostSupplier (rsDatabase supplier)
                 | claimsAnActivityUUID (exchangeSupplierClaim ex) -> GapDanglingIdentity
                 | otherwise -> GapBlocked (NE.singleton (blockerReason NoNameMatch))
     -- A name the linker never recorded a refusal for is a name it matched
     -- nowhere, which is what 'NoNameMatch' says.
     recordedReasons :: SupplierRequest -> Maybe (NE.NonEmpty BlockerReason)
     recordedReasons request =
-        NE.nonEmpty . map fst . reasonsOf . upBlockers =<< M.lookup request (cdlUnresolvedRequests stats)
+        NE.nonEmpty . map fst . reasonsOf . reasonCounts =<< M.lookup request (cdlUnresolvedRequests stats)
     flowNameOr nameOf flows =
         maybe (UUID.toText (exchangeFlowId ex)) nameOf (M.lookup (exchangeFlowId ex) flows)
     edge name reason =
         GapEdge
             { gapFlowName = name
             , gapSupplierActivity = claimedName (exchangeSupplierClaim ex)
+            , gapRecorded = claimedRecord (exchangeSupplierClaim ex)
             , gapLocation =
                 let loc = exchangeLocation ex
                  in if T.null loc then extractBracketedLocation name else loc
@@ -2931,30 +2977,44 @@ mkGapEdge db stats consumer ex = case ex of
 topConsumerCap :: Int
 topConsumerCap = 20
 
-{- | Group gap edges by (flow name, supplier activity, location, unit), sorted by edge count
+-- | What tells one gap entry from another: the product asked for, the supplier named or recorded and the unit, so a sum never mixes units.
+data GapKey = GapKey
+    { gkFlowName :: !T.Text
+    , gkSupplierActivity :: !(Maybe T.Text)
+    , gkRecorded :: !(Maybe RecordedSupplier)
+    , gkLocation :: !T.Text
+    , gkUnit :: !T.Text
+    }
+    deriving (Eq, Ord)
+
+{- | Group gap edges by what they ask for ('GapKey'), sorted by edge count
 descending. Within a group the reason with the richest diagnostic wins
-('GapBlocked' over 'GapDanglingIdentity' over 'GapWasteInput'). Consumer
-processes are named from the database, most-demanding first, and the product of
+('GapLostSupplier' over 'GapBlocked' over 'GapDanglingIdentity' over
+'GapWasteInput'). Consumer processes are named from the database, most-demanding first, and the product of
 a whole process by the whole.
 -}
 gapEntries :: M.Map UUID.UUID Block -> SimpleDatabase -> [GapEdge] -> [GapEntry]
 gapEntries blocks db edges =
     sortOn (Down . geEdges) (map entry (M.toList byKey))
   where
-    byKey = NE.toList <$> groupInOrder [((gapFlowName e, gapSupplierActivity e, gapLocation e, gapUnit e), e) | e <- edges]
+    byKey = NE.toList <$> groupInOrder [(keyOf e, e) | e <- edges]
+    keyOf :: GapEdge -> GapKey
+    keyOf e = GapKey{gkFlowName = gapFlowName e, gkSupplierActivity = gapSupplierActivity e, gkRecorded = gapRecorded e, gkLocation = gapLocation e, gkUnit = gapUnit e}
     reasonRank r = case r of
-        GapBlocked _ -> 0 :: Int
-        GapDanglingIdentity -> 1
-        GapWasteInput -> 2
+        GapLostSupplier _ -> 0 :: Int
+        GapBlocked _ -> 1
+        GapDanglingIdentity -> 2
+        GapWasteInput -> 3
     strongerReason a b = if reasonRank a <= reasonRank b then a else b
-    entry ((name, activity, loc, unit), es) =
+    entry :: (GapKey, [GapEdge]) -> GapEntry
+    entry (key, es) =
         let consumers =
                 M.fromListWith (+) [(ProcessRef (gapConsumerAct e) (gapConsumerProd e), 1 :: Int) | e <- es]
          in GapEntry
-                { geFlowName = name
-                , geSupplierActivity = activity
-                , geLocation = loc
-                , geUnit = unit
+                { geFlowName = gkFlowName key
+                , geSupplierActivity = gkSupplierActivity key
+                , geLocation = gkLocation key
+                , geUnit = gkUnit key
                 , geReason = foldr (strongerReason . gapReason) GapWasteInput es
                 , geEdges = length es
                 , geConsumers = M.size consumers
@@ -3026,6 +3086,24 @@ loadedEdges :: Database -> SimpleDatabase -> [GapEdge]
 loadedEdges db sdb =
     gapEdgesWith (answeredHere db) sdb (dbCrossDBLinks db) (dbLinkingStats db)
 
+-- | The demands of a loaded database whose supplier was recorded and that no database holds any more, a whole process asking once.
+lostDemands :: Database -> [GapEdge]
+lostDemands db =
+    lostAmong (answeredHere db) (demandsOnce (dbBlocks db) (toSimpleDatabase db)) (dbCrossDBLinks db) (dbLinkingStats db)
+
+-- | The same of a database in preparation, against its just-computed links and stats.
+lostDemandsInPreparation :: M.Map UUID.UUID Block -> SimpleDatabase -> CrossDBLinkingStats -> [GapEdge]
+lostDemandsInPreparation blocks staged stats =
+    let sdb = demandsOnce blocks staged
+     in lostAmong (hasInternalProducer sdb) sdb (cdlLinks stats) stats
+
+lostAmong :: (Exchange -> Bool) -> SimpleDatabase -> [CrossDBLink] -> CrossDBLinkingStats -> [GapEdge]
+lostAmong hasProducer db links stats =
+    [edge | edge@GapEdge{gapReason = GapLostSupplier _} <- gapEdgesWith notRecordedOrHeld db links stats]
+  where
+    notRecordedOrHeld :: Exchange -> Bool
+    notRecordedOrHeld ex = isNothing (claimedRecord (exchangeSupplierClaim ex)) || hasProducer ex
+
 {- | Whether a loaded database answers an input itself: the matrix routes it, or
 it buys a coproduct of a block kept whole ('producerKeyOf' on the loaded
 tables, since a simple view may hold some processes only).
@@ -3042,6 +3120,12 @@ gapReasons gr = case gr of
     GapBlocked reasons -> reasons
     GapDanglingIdentity -> NE.singleton (BlockerReason "dangling_source_identity" Nothing)
     GapWasteInput -> NE.singleton (BlockerReason "unlinked_waste_input" Nothing)
+    GapLostSupplier home -> NE.singleton (BlockerReason "supplier_lost" (foundIn home))
+  where
+    foundIn :: SupplierHome -> Maybe T.Text
+    foundIn = \case
+        Here -> Nothing
+        In (DatabaseName database) -> Just database
 
 {- | Staged-path counterpart of 'gapReportForLoaded', against the staged
 database's just-computed links and stats, and its whole processes.
@@ -3145,9 +3229,10 @@ findExchangeCrossDBLink scan@LinkScan{lsTechFlows = techFlowDb} consumer positio
     maybe mempty (findDemandCrossDBLink scan consumer position ex) (M.lookup fid techFlowDb)
 -- An EcoSpold 2 file sends its waste to treatment as an input of a negative
 -- amount naming the treatment, which is a demand like any input: a cut-off
--- marker names none and stays below.
-findExchangeCrossDBLink scan@LinkScan{lsWasteFlows = wasteFlowDb} consumer position ex@WasteExchange{waIsInput = True, waFlowId = fid, waSupplierClaim = ClaimById _} =
-    maybe mempty (findDemandCrossDBLink scan consumer position ex . asTechnosphereFlow) (M.lookup fid wasteFlowDb)
+-- marker names none and is left alone.
+findExchangeCrossDBLink scan@LinkScan{lsWasteFlows = wasteFlowDb} consumer position ex@WasteExchange{waIsInput = True, waFlowId = fid, waSupplierClaim = claim}
+    | claimsAnActivityUUID claim = maybe mempty (findDemandCrossDBLink scan consumer position ex . asTechnosphereFlow) (M.lookup fid wasteFlowDb)
+    | otherwise = mempty
   where
     asTechnosphereFlow WasteFlow{..} = TechnosphereFlow{tfId = wfId, tfName = wfName, tfUnitId = wfUnitId, tfSynonyms = wfSynonyms, tfCAS = wfCAS, tfSubstanceId = wfSubstanceId}
 findExchangeCrossDBLink _ _ _ BiosphereExchange{} = mempty
@@ -3158,58 +3243,67 @@ findExchangeCrossDBLink _ _ _ BiosphereExchange{} = mempty
 -- identity, one that names none on the flow itself. Neither falls back on the
 -- other – substituting a treatment found by name for the one the author named
 -- would link the waste to an activity nobody asked for.
--- A waste input naming no treatment is a cut-off marker and is left alone.
-findExchangeCrossDBLink LinkScan{lsCtx = ctx, lsOwnProcesses = ownProcesses, lsWasteFlows = wasteFlowDb, lsUnits = unitDb} consumer position ex@WasteExchange{waFlowId = fid, waAmount = amt, waActivityLinkId = lid, waSupplierClaim = claim, waIsInput = isInp, waLocation = waLoc}
-    | not isInp && not resolvesInternally =
-        case treatmentMatch of
-            WasteMatched entry dbN
-                | Just perLine <- lineInLinkUnit (lcUnitConfig ctx) unitDb ex (seUnit entry) ->
-                    let
-                        -- The dep-demand solve drives the matched treatment in
-                        -- its OWN reference convention: an EcoSpold2 treatment
-                        -- has a negative-output reference ('seRefSign' = -1),
-                        -- an ILCD one a positive 'ReferenceInput' (+1). The
-                        -- consumer's waste-output amount is positive, so we
-                        -- carry the treatment's sign into the coefficient –
-                        -- without it a negative-reference background treatment
-                        -- scores the treated waste's burden with a flipped sign.
-                        !crossLink =
-                            CrossDBLink
-                                { cdlConsumerActUUID = prActivity consumer
-                                , cdlConsumerProdUUID = prProduct consumer
-                                , cdlConsumerFlowId = fid
-                                , cdlSupplierActUUID = seActivityUUID entry
-                                , cdlSupplierProdUUID = seProductUUID entry
-                                , cdlCoefficient = amt * perLine * signFactor (seRefSign entry)
-                                , cdlExchangeUnit = seUnit entry
-                                , cdlFlowName = seProductName entry
-                                , cdlLocation = seLocation entry
-                                , cdlSourceDatabase = dbN
-                                , cdlTiedAlternatives = []
-                                , cdlAnswers = Just AnsweredExchange{aePosition = position, aeFactor = perLine * signFactor (seRefSign entry)}
-                                }
-                     in
-                        mempty{cdlLinks = [crossLink], cdlWasteExactLinks = 1}
-            -- A treatment measured in another kind of unit than the line treats none of it.
-            WasteMatched entry _ ->
-                mempty
-                    { cdlCutoffWasteCount = 1
-                    , cdlUnresolvedRequests =
-                        M.singleton
-                            (supplierRequest flowName claim waLoc)
-                            (UnresolvedProduct (M.singleton UnitIncompatible{uiQueryUnit = writtenUnitName unitDb ex, uiSupplierUnit = seUnit entry} 1))
-                    }
-            WasteAmbiguous _ -> mempty{cdlWasteAmbiguous = 1}
-            WasteNoMatch -> mempty{cdlCutoffWasteCount = 1}
-    | otherwise = mempty
+findExchangeCrossDBLink LinkScan{lsCtx = ctx, lsOwnProcesses = ownProcesses, lsWasteFlows = wasteFlowDb, lsUnits = unitDb} consumer position ex@WasteExchange{waIsInput = False, waFlowId = fid, waAmount = amt, waActivityLinkId = lid, waSupplierClaim = claim, waLocation = waLoc}
+    | resolvesInternally = mempty
+    | otherwise = case claim of
+        ClaimRecorded supplier -> either (maybe mempty amongSeveral) (uncurry sentTo) (findRecordedSupplier ctx supplier fid)
+        ClaimById treatment -> answeredBy (findWasteTreatmentByActivity ctx treatment fid)
+        ClaimByProduct -> answeredBy byFlow
+        ClaimByName _ -> answeredBy byFlow
+        ClaimByNameAlone _ -> answeredBy byFlow
+        ClaimByDatasetNumber _ -> answeredBy byFlow
   where
     -- Same gate as the technosphere arm: a link the matrix already routes in
     -- place would be counted twice if a cross-DB link were emitted for it too.
     resolvesInternally = maybe False (\supplier -> isJust (producerKeyOf ownProcesses (supplier, fid))) lid
-    treatmentMatch
-        | ClaimById treatment <- claim = findWasteTreatmentByActivity ctx treatment fid
-        | otherwise = findWasteTreatmentAcrossDatabases ctx fid flowName
     flowName = maybe "" wfName (M.lookup fid wasteFlowDb)
+
+    byFlow :: WasteTreatmentMatch
+    byFlow = findWasteTreatmentAcrossDatabases ctx fid flowName
+
+    answeredBy :: WasteTreatmentMatch -> CrossDBLinkingStats
+    answeredBy = \case
+        WasteMatched entry dbN -> sentTo entry dbN
+        WasteAmbiguous _ -> mempty{cdlWasteAmbiguous = 1}
+        WasteNoMatch -> mempty{cdlCutoffWasteCount = 1}
+
+    sentTo :: SupplierEntry -> T.Text -> CrossDBLinkingStats
+    sentTo entry dbN = case lineInLinkUnit (lcUnitConfig ctx) unitDb ex (seUnit entry) of
+        Just perLine ->
+            let
+                -- The dep-demand solve drives the matched treatment in
+                -- its OWN reference convention: an EcoSpold2 treatment
+                -- has a negative-output reference ('seRefSign' = -1),
+                -- an ILCD one a positive 'ReferenceInput' (+1). The
+                -- consumer's waste-output amount is positive, so we
+                -- carry the treatment's sign into the coefficient –
+                -- without it a negative-reference background treatment
+                -- scores the treated waste's burden with a flipped sign.
+                !crossLink =
+                    CrossDBLink
+                        { cdlConsumerActUUID = prActivity consumer
+                        , cdlConsumerProdUUID = prProduct consumer
+                        , cdlConsumerFlowId = fid
+                        , cdlSupplierActUUID = seActivityUUID entry
+                        , cdlSupplierProdUUID = seProductUUID entry
+                        , cdlCoefficient = amt * perLine * signFactor (seRefSign entry)
+                        , cdlExchangeUnit = seUnit entry
+                        , cdlFlowName = seProductName entry
+                        , cdlLocation = seLocation entry
+                        , cdlSourceDatabase = dbN
+                        , cdlTiedAlternatives = []
+                        , cdlAnswers = Just AnsweredExchange{aePosition = position, aeFactor = perLine * signFactor (seRefSign entry)}
+                        }
+             in
+                mempty{cdlLinks = [crossLink], cdlWasteExactLinks = 1}
+        -- A treatment measured in another kind of unit than the line treats none of it.
+        Nothing -> (refusedFor UnitIncompatible{uiQueryUnit = writtenUnitName unitDb ex, uiSupplierUnit = seUnit entry}){cdlCutoffWasteCount = 1}
+
+    amongSeveral :: LinkBlocker -> CrossDBLinkingStats
+    amongSeveral blocker = (refusedFor blocker){cdlWasteAmbiguous = 1}
+
+    refusedFor :: LinkBlocker -> CrossDBLinkingStats
+    refusedFor blocker = mempty{cdlUnresolvedRequests = M.singleton (supplierRequest flowName claim waLoc) (UnresolvedProduct (M.singleton blocker 1))}
 
 -- | The supplier of a line that asks for one, read as the flow @flow@.
 findDemandCrossDBLink :: LinkScan -> ProcessRef -> Int -> Exchange -> TechnosphereFlow -> CrossDBLinkingStats
@@ -3262,34 +3356,41 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
     unitRefused flow flowUnitName = unresolvedStats flow UnitIncompatible{uiQueryUnit = writtenUnitName unitDb ex, uiSupplierUnit = flowUnitName}
     resolveTechInput :: TechnosphereFlow -> CrossDBLinkingStats
     resolveTechInput flow =
-        let flowUnitName = maybe "" unitName (M.lookup (tfUnitId flow) unitDb)
-            identityMatches = case claim of
-                ClaimById actUUID
-                    -- A mapping row on this very process speaks first, even where a dependency still ships it.
-                    | designatesProcess ctx claimed -> []
-                    | otherwise -> findSupplierByActivityProduct (lcIndexedDatabases ctx) claimed
-                  where
-                    claimed = ProcessRef actUUID fid
-                ClaimByProduct -> []
-                ClaimByName _ -> []
-                ClaimByNameAlone _ -> []
-                ClaimByDatasetNumber _ -> []
-         in case identityMatches of
-                ((entry, srcDb) : rest)
-                    | Just perLine <- signedPerLine (seRefSign entry) flowUnitName ->
-                        let !crossLink =
-                                mkTechLink
-                                    (seActivityUUID entry)
-                                    (seProductUUID entry)
-                                    (seProductName entry)
-                                    (seLocation entry)
-                                    srcDb
-                                    (sort (map snd rest))
-                                    perLine
-                                    (written * perLine, flowUnitName)
-                         in mempty{cdlLinks = [crossLink]}
-                    | otherwise -> unitRefused flow flowUnitName
-                [] -> attributeMatch flow flowUnitName
+        case claim of
+            ClaimRecorded supplier -> either (maybe mempty (refusedFor flow)) (uncurry (linkTo flow [])) (findRecordedSupplier ctx supplier fid)
+            ClaimById activity
+                -- A mapping row on this very process speaks first, even where a dependency still ships it.
+                | not (designatesProcess ctx (ProcessRef activity fid))
+                , (entry, srcDb) : rest <- findSupplierByActivityProduct (lcIndexedDatabases ctx) (ProcessRef activity fid) ->
+                    linkTo flow (sort (map snd rest)) entry srcDb
+                | otherwise -> attributeMatch flow (unitOf flow)
+            ClaimByProduct -> attributeMatch flow (unitOf flow)
+            ClaimByName _ -> attributeMatch flow (unitOf flow)
+            ClaimByNameAlone _ -> attributeMatch flow (unitOf flow)
+            ClaimByDatasetNumber _ -> attributeMatch flow (unitOf flow)
+    unitOf :: TechnosphereFlow -> T.Text
+    unitOf flow = maybe "" unitName (M.lookup (tfUnitId flow) unitDb)
+    -- The supplier the line names by its identifier, with the other databases that hold it as well.
+    linkTo :: TechnosphereFlow -> [T.Text] -> SupplierEntry -> T.Text -> CrossDBLinkingStats
+    linkTo flow tied entry srcDb = case signedPerLine (seRefSign entry) (unitOf flow) of
+        Nothing -> unitRefused flow (unitOf flow)
+        Just perLine ->
+            let !crossLink =
+                    mkTechLink
+                        (seActivityUUID entry)
+                        (seProductUUID entry)
+                        (seProductName entry)
+                        (seLocation entry)
+                        srcDb
+                        tied
+                        perLine
+                        (written * perLine, unitOf flow)
+             in mempty{cdlLinks = [crossLink]}
+    -- An input of zero that finds no supplier leaves no demand unmet ('isSupplierDemand').
+    refusedFor :: TechnosphereFlow -> LinkBlocker -> CrossDBLinkingStats
+    refusedFor flow blocker
+        | isSupplierDemand ex = unresolvedStats flow blocker
+        | otherwise = mempty
     supplierQuery :: TechnosphereFlow -> T.Text -> SupplierQuery
     supplierQuery flow flowUnitName =
         SupplierQuery
@@ -3298,6 +3399,7 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
                 ClaimByName activity -> Just (NamedWithProduct activity)
                 ClaimByNameAlone activity -> Just (NamedAlone activity)
                 ClaimById _ -> Nothing
+                ClaimRecorded _ -> Nothing
                 ClaimByProduct -> Nothing
                 -- An EcoSpold 1 line names a dataset, that is an activity, which
                 -- carries its product's name only in a database read from that format.
@@ -3306,6 +3408,7 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
             , sqUnit = flowUnitName
             , sqClaimedProcess = case claim of
                 ClaimById actUUID -> Just (ProcessRef actUUID fid)
+                ClaimRecorded _ -> Nothing
                 ClaimByProduct -> Nothing
                 ClaimByName _ -> Nothing
                 ClaimByNameAlone _ -> Nothing
@@ -3390,12 +3493,9 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
                 CrossDBNotLinked blocker
                     -- An input designating by its product row reports a rich blocker;
                     -- one that named an identity and matched nothing (no identity, no
-                    -- attribute match) is left for the dangling scan. An input of zero
-                    -- is linked when a supplier answers it, but one that finds none
-                    -- leaves no demand unmet ('isSupplierDemand').
+                    -- attribute match) is left for the dangling scan.
                     | claimsAnActivityUUID claim && not (aliasApplies ctx query) -> mempty
-                    | not (isSupplierDemand ex) -> mempty
-                    | otherwise -> unresolvedStats flow blocker
+                    | otherwise -> refusedFor flow blocker
     unresolvedStats flow blocker =
         let unresolved = case blocker of
                 LocationRejectedByPolicy{lrRequested = req, lrBestCandidate = actLoc, lrBestKind = kind} ->
@@ -3417,6 +3517,7 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
                 AliasTargetMissing{} -> []
                 AliasConflict{} -> []
                 AliasDeclined -> []
+                RecordedInSeveral{} -> []
          in mempty
                 { cdlUnresolvedRequests = M.singleton (supplierRequest (tfName flow) claim statedLoc) (UnresolvedProduct (M.singleton blocker 1))
                 , cdlLocationUnresolved = unresolved
@@ -3494,7 +3595,7 @@ reportCrossDBLinkingStats db stats = do
                     "  - %s (%d activities) – %s"
                     (T.unpack (describeRequest request))
                     (upDemands unresolved)
-                    (showReasons (upBlockers unresolved))
+                    (showReasons unresolved)
         when (length missing > 20) $
             reportProgress Warning $
                 printf "  ... and %d more" (length missing - 20)
@@ -3578,8 +3679,8 @@ Several are each followed by the share of the total they refused, which is the
 whole point of keeping them apart. Same words as the page and the API, so a
 reader moving between them recognises what they read.
 -}
-showReasons :: M.Map LinkBlocker Int -> String
-showReasons blockers = case reasonsOf blockers of
+showReasons :: UnresolvedProduct -> String
+showReasons unresolved = case reasonsOf (reasonCounts unresolved) of
     [(reason, _)] -> showReason reason
     counted -> intercalate ", " [printf "%s (%d)" (showReason reason) n | (reason, n) <- counted]
   where

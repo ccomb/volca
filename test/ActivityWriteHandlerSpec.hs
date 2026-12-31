@@ -143,6 +143,7 @@ import Types (
     noEdition,
     noProperties,
     noQualityRating,
+    noRecipes,
     packExchanges,
     processRefText,
     yearNumber,
@@ -812,7 +813,7 @@ riverFixture = knowing <$> buildFixture
 
 -- | A sugar factory whose heat comes from a boiler the database does not hold, beside one it holds.
 otherwiseHeated :: IO Database
-otherwiseHeated = either (fail . T.unpack) pure (kitchenOf Written{wrProcesses = M.mapKeys replaced neighbours, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+otherwiseHeated = either (fail . T.unpack) pure (kitchenOf Written{wrProcesses = M.mapKeys replaced neighbours, wrBlocks = M.singleton factoryId (sugarFactory (By Price)), wrRecipes = noRecipes})
   where
     replaced :: (UUID, UUID) -> (UUID, UUID)
     replaced key

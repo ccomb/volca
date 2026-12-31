@@ -18,6 +18,7 @@ import Data.Int (Int32)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import qualified Data.List as L
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
@@ -34,7 +35,7 @@ import Database (FlowQuery, Geographies, IdentifierReach (..), activitiesIdentif
 import Database.ActivityEntry (EntryText (..), entryText, qualityEntries)
 import Database.Allocation (asAllocated, describeRefusal, propertyShares)
 import Database.Author (lineSelector, treatsWaste, writtenHere)
-import Database.Block (Row (..), blockProducts, productsNamed, resolveRow)
+import Database.Block (ResolvedRow (..), Row (..), blockProducts, productsNamed, resolveRow)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Impact (PartScore (..))
@@ -378,11 +379,12 @@ whole process gives it with the amounts of all its products together, as written
 getActivityInfo :: Database -> Text -> Either ServiceError Value
 getActivityInfo db queryText = do
     (activityForAPI, activity) <- case resolveRow db queryText of
-        Just (WholeRow named block) -> do
+        Just (WrittenRow (WholeRow named block)) -> do
             -- The process of any product has the links of the whole to other databases.
             processId <- maybe (Left (ActivityNotFound queryText)) Right (listToMaybe (productProcesses db named block))
             Right ((convertActivityForAPI db processId (blWhole block)){pfaProcessId = UUID.toText named}, blWhole block)
-        Just (ProcessRow _ _) -> alone
+        Just (WrittenRow (ProcessRow _ _)) -> alone
+        Just (MadeRow _) -> alone
         Nothing -> alone
     let metadata = calculateActivityMetadata db activity
         stats = calculateActivityStats activity
@@ -1344,8 +1346,8 @@ buildCutoffWaste db activity =
             , cwfAmount = amt
             , cwfUnit = maybe "" (lookupUnitName . wfUnitId) mFlow
             }
-        | WasteExchange{waActivityLinkId = lid, waIsInput = False, waFlowId = fid, waAmount = amt} <- nonPlainExchanges activity
-        , isNothing lid
+        | ex@WasteExchange{waIsInput = False, waFlowId = fid, waAmount = amt} <- nonPlainExchanges activity
+        , isNothing (statedSupplier ex)
         , not (S.member fid resolved)
         , let mFlow = M.lookup fid (dbWasteFlows db)
         ]
@@ -1364,8 +1366,8 @@ calculateActivityMetadata db activity =
         techInputs = length [ex | ex <- allExchanges, isTechnosphereExchange ex, exchangeIsInput ex, not (exchangeIsReference ex)]
         bioExchanges = length [ex | ex <- allExchanges, isBiosphereExchange ex]
         resolved = crossDBResolvedFlowIds db activity
-        wasteExchanges = [(fid, linkId) | WasteExchange{waFlowId = fid, waActivityLinkId = linkId} <- allExchanges]
-        wasteLinked = length [() | (fid, linkId) <- wasteExchanges, isJust linkId || S.member fid resolved]
+        wasteExchanges = [ex | ex@WasteExchange{} <- allExchanges]
+        wasteLinked = length [() | ex <- wasteExchanges, isJust (statedSupplier ex) || S.member (exchangeFlowId ex) resolved]
         wasteOrphan = length wasteExchanges - wasteLinked
         refProduct = exchangeFlowId <$> L.find exchangeIsReference allExchanges
      in ActivityMetadata
@@ -1618,8 +1620,8 @@ resolveByProductFlow :: Database -> UUID -> Maybe TargetRef
 resolveByProductFlow db fId = findProcessIdByProductFlow db fId >>= targetOf db
 
 -- | Cross-database link resolution (orphan waste outputs, missing tech links).
-resolveByCrossDBLink :: M.Map UUID CrossDBLink -> UUID -> Maybe TargetRef
-resolveByCrossDBLink links fId = crossDBLinkToTarget <$> M.lookup fId links
+resolveByCrossDBLink :: LinksByFlow -> Exchange -> Maybe TargetRef
+resolveByCrossDBLink links ex = crossDBLinkToTarget <$> linkAnswering links ex
 
 {- | The producer the matrix routes this exchange through: 'findProducer' is the
 same function the triples are built with, so a target named here is the row the
@@ -1648,19 +1650,20 @@ not hold and reporting a row for it would hide that.
 -}
 resolveTarget ::
     Database ->
-    M.Map UUID CrossDBLink ->
+    LinksByFlow ->
     Exchange ->
     Maybe TargetRef
 resolveTarget db links = \case
-    ex@TechnosphereExchange{techRole = role, techActivityLinkId = lid, techFlowId = fid}
+    ex@TechnosphereExchange{techRole = role, techFlowId = fid}
         | role /= Input && role /= ReferenceInput -> Nothing
-        -- A named activity this database does not hold was linked by its product in another.
-        | isJust lid -> resolveByLinkedProducer db ex <|> resolveByCrossDBLink links fid
-        | otherwise -> resolveByProductFlow db fid <|> resolveByCrossDBLink links fid
+        -- A named activity this database does not hold was linked by its product in another,
+        -- and one recorded with its identifier buys from no other maker of its product.
+        | isJust (statedSupplier ex) -> resolveByLinkedProducer db ex <|> resolveByCrossDBLink links ex
+        | otherwise -> resolveByProductFlow db fid <|> resolveByCrossDBLink links ex
     BiosphereExchange{} -> Nothing
     -- A named treatment this database does not hold was linked in another, as an input's supplier is.
-    ex@WasteExchange{waIsInput = True, waActivityLinkId = lid, waFlowId = fid}
-        | isJust lid -> resolveByLinkedProducer db ex <|> resolveByCrossDBLink links fid
+    ex@WasteExchange{waIsInput = True}
+        | isJust (statedSupplier ex) -> resolveByLinkedProducer db ex <|> resolveByCrossDBLink links ex
         | otherwise -> Nothing
     -- An output's link names the activity that treats the waste, exactly as an
     -- input's names the one that supplies it. Reading it as no target at all
@@ -1669,9 +1672,7 @@ resolveTarget db links = \case
     -- treatment this database does not hold falls through to the cross-DB link
     -- the loader built for it, for the same reason as everywhere here: the row
     -- named must be the row the score charged, and that link is charged.
-    ex@WasteExchange{waIsInput = False, waActivityLinkId = lid, waFlowId = fid}
-        | isJust lid -> resolveByRoutedProducer db ex <|> resolveByCrossDBLink links fid
-        | otherwise -> resolveByCrossDBLink links fid
+    ex@WasteExchange{waIsInput = False} -> resolveByRoutedProducer db ex <|> resolveByCrossDBLink links ex
 
 {- | What a waste line does, given the target 'resolveTarget' found for it.
 'Nothing' on every other kind, which is what makes the field a statement about
@@ -1699,6 +1700,7 @@ wasteRoleOf target = \case
     namesATreatment :: SupplierClaim -> Bool
     namesATreatment = \case
         ClaimById _ -> True
+        ClaimRecorded _ -> True
         ClaimByName _ -> True
         ClaimByNameAlone _ -> True
         ClaimByDatasetNumber _ -> True
@@ -1712,41 +1714,54 @@ resolveFlow db exchange = do
     fk <- lookupExchangeFlow db exchange
     pure (flowKindName fk, flowKindCompartment fk)
 
-{- | Build the cross-DB link map for one activity, keyed by consumer flow UUID.
-UUIDs are unique across flow kinds, so a tech and a waste link on the same
-activity cannot collide here.
+{- | The cross-DB links of one activity, by consumer flow UUID, the last found
+first. UUIDs are unique across flow kinds, so a tech and a waste link on the
+same activity cannot meet under one key; two suppliers of one product do.
 -}
-buildCrossDBLinkMap :: Database -> ProcessId -> M.Map UUID CrossDBLink
+type LinksByFlow = M.Map UUID (NonEmpty CrossDBLink)
+
+{- | The link that answers a line. One whose supplier was recorded is answered
+by the link to that supplier alone; any other by the link to the activity it
+names, or, linked by its product, by the last one of its flow.
+-}
+linkAnswering :: LinksByFlow -> Exchange -> Maybe CrossDBLink
+linkAnswering links ex = M.lookup (exchangeFlowId ex) links >>= chosen (exchangeSupplierClaim ex)
+  where
+    chosen :: SupplierClaim -> NonEmpty CrossDBLink -> Maybe CrossDBLink
+    chosen claim made = case claim of
+        ClaimRecorded supplier -> to (rsActivity supplier)
+        ClaimById activity -> to activity <|> Just (NE.head made)
+        ClaimByProduct -> Just (NE.head made)
+        ClaimByName _ -> Just (NE.head made)
+        ClaimByNameAlone _ -> Just (NE.head made)
+        ClaimByDatasetNumber _ -> Just (NE.head made)
+      where
+        to :: UUID -> Maybe CrossDBLink
+        to activity = L.find ((== activity) . cdlSupplierActUUID) made
+
+-- | The cross-DB links of one activity.
+buildCrossDBLinkMap :: Database -> ProcessId -> LinksByFlow
 buildCrossDBLinkMap db pid = case prActivity <$> processIdToRef db pid of
-    Just actUUID ->
-        M.fromList
-            [ (cdlConsumerFlowId link, link)
-            | link <- dbCrossDBLinks db
-            , cdlConsumerActUUID link == actUUID
-            , cdlConsumerFlowId link /= UUID.nil
-            ]
+    Just actUUID -> linksByFlow [link | link <- dbCrossDBLinks db, cdlConsumerActUUID link == actUUID]
     Nothing -> M.empty
+
+linksByFlow :: [CrossDBLink] -> LinksByFlow
+linksByFlow links = M.fromListWith (<>) [(cdlConsumerFlowId link, link :| []) | link <- links, cdlConsumerFlowId link /= UUID.nil]
 
 {- | Every activity's cross-DB links, keyed by consumer activity UUID, then by
 consumer flow UUID. Built once by a caller that reads many activities, where
 'buildCrossDBLinkMap' would walk every link for each of them.
 -}
-crossDBLinkIndex :: Database -> M.Map UUID (M.Map UUID CrossDBLink)
-crossDBLinkIndex db =
-    M.fromListWith
-        M.union
-        [ (cdlConsumerActUUID link, M.singleton (cdlConsumerFlowId link) link)
-        | link <- dbCrossDBLinks db
-        , cdlConsumerFlowId link /= UUID.nil
-        ]
+crossDBLinkIndex :: Database -> M.Map UUID LinksByFlow
+crossDBLinkIndex db = linksByFlow . NE.toList <$> groupInOrder [(cdlConsumerActUUID link, link) | link <- dbCrossDBLinks db]
 
 -- | One activity's links, read from 'crossDBLinkIndex'.
-crossDBLinksOf :: Database -> M.Map UUID (M.Map UUID CrossDBLink) -> ProcessId -> M.Map UUID CrossDBLink
+crossDBLinksOf :: Database -> M.Map UUID LinksByFlow -> ProcessId -> LinksByFlow
 crossDBLinksOf db index pid = fromMaybe M.empty (processIdToRef db pid >>= \ref -> M.lookup (prActivity ref) index)
 
 toExchangeWithUnit ::
     Database ->
-    M.Map UUID CrossDBLink ->
+    LinksByFlow ->
     Int ->
     Exchange ->
     ExchangeWithUnit
@@ -2088,7 +2103,7 @@ have no target by definition.
 -}
 resolveTargetSummary ::
     Database ->
-    M.Map UUID CrossDBLink ->
+    LinksByFlow ->
     Exchange ->
     Maybe ActivitySummary
 resolveTargetSummary db links exchange = case exchange of
@@ -2098,7 +2113,7 @@ resolveTargetSummary db links exchange = case exchange of
   where
     resolved =
         getTargetActivity db exchange
-            <|> (crossDBLinkToSummary <$> M.lookup (exchangeFlowId exchange) links)
+            <|> (crossDBLinkToSummary <$> linkAnswering links exchange)
 
 {- | Detailed exchanges with filtering. Resolves cross-DB technosphere inputs
 (SimaPro pattern: no @activityLinkId@, the supplier lives in a dep DB
@@ -2117,7 +2132,7 @@ getActivityExchangeDetails db activity filterFn =
             Nothing -> M.empty
      in map (toExchangeDetail db linkMap) (filter filterFn (exchanges activity))
 
-toExchangeDetail :: Database -> M.Map UUID CrossDBLink -> Exchange -> ExchangeDetail
+toExchangeDetail :: Database -> LinksByFlow -> Exchange -> ExchangeDetail
 toExchangeDetail db links exchange =
     let unitForExchange = M.findWithDefault unresolvedUnit (exchangeUnitId exchange) (dbUnits db)
         exUnitName = getUnitNameForExchange (dbUnits db) exchange
@@ -2251,7 +2266,7 @@ getChainConsumers unitCfg geographies depLookup refusing minQuantity db dbName s
                     Right (ChainConsumers (atAsked attributed) consumers (atUnexplained attributed))
   where
     -- A database of the consumers, with its links between databases indexed once for all of them.
-    withIndex :: Text -> IO (Maybe (Text, (Database, M.Map UUID (M.Map UUID CrossDBLink))))
+    withIndex :: Text -> IO (Maybe (Text, (Database, M.Map UUID LinksByFlow)))
     withIndex name = do
         mDb <- if name == dbName then pure (Just db) else fmap fst <$> depLookup name
         pure ((\found -> (name, (found, crossDBLinkIndex found))) <$> mDb)
@@ -2386,7 +2401,7 @@ them, comment and pedigree included. A line's supplier is named bare in its own
 database and qualified in another; a consumer listed in a dependency is
 qualified, and so must be the suppliers its lines name in that database.
 -}
-linesToward :: M.Map Text (Database, M.Map UUID (M.Map UUID CrossDBLink)) -> Text -> SupplyChainEntry -> Either ServiceError [ExchangeWithUnit]
+linesToward :: M.Map Text (Database, M.Map UUID LinksByFlow) -> Text -> SupplyChainEntry -> Either ServiceError [ExchangeWithUnit]
 linesToward indexed target consumer =
     case M.lookup consumerDb indexed of
         Nothing -> Left (MatrixError ("The database " <> consumerDb <> " of a listed consumer is no longer loaded"))

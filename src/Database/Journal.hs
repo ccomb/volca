@@ -168,7 +168,7 @@ import Database.Author (
     withStatedUnits,
     writtenHere,
  )
-import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowActivityId, rowsOf, writtenOf)
+import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowActivityId, rowsOf, writtenOf, writtenRow)
 import Database.Rebuild (
     changeProducts,
     deleteActivitiesWith,
@@ -689,7 +689,7 @@ applyOne ctx = \case
             refiled (acUnitConfig ctx) numbered [refiling | SubcompartmentLine refiling <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
     ProductsSet change -> do
-        named <- maybe (Left ("Unknown process id: " <> pcProcess change)) Right (resolveRow (acDb ctx) (pcProcess change))
+        named <- rowNamed (acDb ctx) (pcProcess change)
         new <- first (T.intercalate "; ") (withProducts ctx (traverse parseProcessRef (pcWritten change)) named (pcProducts change))
         let minted = processRefText <$> npWritten new
         if minted == pcWritten change
@@ -732,6 +732,10 @@ refiled unitConfig db moves = do
     insertOf :: HandedOver -> ResolvedInsert
     insertOf handed = ResolvedInsert{riRow = hoRow handed, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
+-- | The process a change names, as it was written.
+rowNamed :: Database -> Text -> Either Text Row
+rowNamed db target = maybe (Left ("Unknown process id: " <> target)) writtenRow (resolveRow db target)
+
 {- | The rows an edit writes: the edited activity, and its siblings when the
 edit changes what belongs to the activity rather than to one product.
 
@@ -742,7 +746,7 @@ that could disagree.
 editedInserts :: AuthorContext -> Text -> [EditLine] -> Either Text [ResolvedInsert]
 editedInserts ctx target editLines = do
     let edits = [(elEdit line, elMatched line) | line <- editLines]
-    named <- maybe (Left ("Unknown process id: " <> target)) Right (resolveRow (acDb ctx) target)
+    named <- rowNamed (acDb ctx) target
     row <- editTarget (acDb ctx) named (map fst edits)
     edited <- first (T.intercalate "; ") (applyExchangeEdits ctx (map fst edits) (rowActivity row))
     let shared = filter ofTheActivity (map fst edits)

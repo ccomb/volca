@@ -46,7 +46,7 @@ import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 
 import Data.Indexing (groupInOrder)
 import Database.Allocation (producerKeyOf, productsMade)
-import Database.CrossLinking (IndexedDatabase (..), SupplierEntry (..), findSupplierByActivityProduct, normalizeText)
+import Database.CrossLinking (IndexedDatabase (..), SupplierEntry (..), findSupplierByActivityProduct, holdersOf, normalizeText)
 import OlcaSchema.ProductKey (OpenLcaProduct)
 import Types
 
@@ -105,12 +105,13 @@ dependenciesOf indexed db = do
 
     elsewhere :: ((UUID, UUID, Int), CrossDBLink) -> Either Text ((UUID, UUID, Int), Elsewhere)
     elsewhere (key@(act, prod, _), l) =
-        case findSupplierByActivityProduct (maybe [] pure (M.lookup source indexed)) supplier of
-            ((e, _) : _) -> Right (key, Elsewhere source (seActivityName e) (seLocation e) (seRefSign e) (twinsOf e) (seUnit e) (namesakesOf e) (M.lookup (seActivityUUID e, seProductUUID e) (maybe M.empty idbOpenLcaProducts (M.lookup source indexed))))
+        case map fst (findSupplierByActivityProduct there supplier) <> M.elems (holdersOf there supplier) of
+            (e : _) -> Right (key, Elsewhere source (seActivityName e) (seLocation e) (seRefSign e) (twinsOf e) (seUnit e) (namesakesOf e) (M.lookup (seActivityUUID e, seProductUUID e) (maybe M.empty idbOpenLcaProducts (M.lookup source indexed))))
             [] -> Left (refusal act prod ("its supplier in " <> source <> " is not loaded"))
       where
         source = cdlSourceDatabase l
         supplier = linkSupplier l
+        there = maybe [] pure (M.lookup source indexed)
         twinsOf e =
             [ seActivityName t
             | Just idb <- [M.lookup source indexed]

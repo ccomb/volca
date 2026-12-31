@@ -2171,7 +2171,15 @@ class Client:
         database, whose lines already take their supplier's sign.
         Returns the
         ``RelinkResponse`` dict (``{"dbName", "unresolvedBefore",
-        "unresolvedAfter", "crossDBLinks", "dependsOn"}``).
+        "unresolvedAfter", "crossDBLinks", "dependsOn"}``). Since wire revision
+        169 it also says what became of the suppliers a process model recorded,
+        by the key of their row: ``kept``, those the mapping names and does not
+        move, being found by their identifier alone; ``elsewhere``, those found
+        in another database than the one recorded
+        (``{"supplier", "database"}``), whose amounts may differ; ``several``,
+        those that several databases hold and the one recorded does not
+        (``{"supplier", "databases"}``); and ``lost``, those no database holds
+        any more.
         """
         target = self._db(db_name)
         body = {"depDb": dep_db, "mappingCsv": mapping_csv}
@@ -2767,7 +2775,9 @@ class Client:
         """Setup status of a staged or loaded database (``DatabaseSetupInfo``).
 
         Key fields: ``isReady`` (can it be finalized/loaded), ``missingSuppliers``
-        and ``unresolvedLinks`` (unmet cross-database links), ``dependencies``
+        and ``unresolvedLinks`` (unmet cross-database links), ``lostSuppliers``
+        (inputs whose supplier was recorded and is gone: they refuse a score,
+        and keep no database from being ready; wire revision 169), ``dependencies``
         (declared deps), ``dataPath`` / ``availablePaths`` (the selected data
         file and the alternatives, see :meth:`set_data_path`), ``completeness``,
         and ``supplierAmbiguities``: the inputs several activities of one

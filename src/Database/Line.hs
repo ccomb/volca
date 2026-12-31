@@ -25,6 +25,7 @@ module Database.Line (
     isUsableAmount,
     Bought (..),
     boughtFrom,
+    recorded,
     Quantity (..),
     supplierLine,
     treatmentLine,
@@ -43,6 +44,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 
 import Database.ActivityEntry (ActivityEntry, applyEntries)
+import Database.RecipeFile (SupplierHome (..))
 import SubstanceRegistry (Cas (..))
 import Types (
     Activity (..),
@@ -50,6 +52,7 @@ import Types (
     BiosphereFlow (..),
     Exchange (..),
     ProcessRef (..),
+    RecordedSupplier (..),
     SupplierClaim (..),
     TechRole (..),
     TechnosphereFlow (..),
@@ -184,6 +187,20 @@ boughtFrom supplier =
         { boProduct = prProduct supplier
         , boLink = Just (prActivity supplier)
         , boClaim = ClaimById (prActivity supplier)
+        }
+
+{- | What a line buying from a supplier that was found and recorded states. One
+of this database is linked at once; one of another database is linked when that
+database is, or left without a link.
+-}
+recorded :: SupplierHome -> ProcessRef -> Bought
+recorded home supplier =
+    Bought
+        { boProduct = prProduct supplier
+        , boLink = case home of
+            Here -> Just (prActivity supplier)
+            In _ -> Nothing
+        , boClaim = ClaimRecorded RecordedSupplier{rsDatabase = home, rsActivity = prActivity supplier}
         }
 
 -- | How much a line states, in which unit row, and the note beside it.

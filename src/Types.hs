@@ -50,6 +50,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import Database.RecipeFile (RecipeBook, RecipeName, RowKey, SupplierHome (..), Variant (..), emptyBook)
 import GHC.Generics (Generic, Rep)
 import Matrix.Biosphere
 import Matrix.Triples
@@ -470,11 +471,15 @@ data TechnosphereFlow = TechnosphereFlow
 instance ToSchema TechnosphereFlow where
     declareNamedSchema = flowSchema
 
-{- | The schema of a flow, whose @cAS@ is null when the flow states none. Only
-a 'Maybe' field is left out of the required ones on its own.
--}
+-- | The schema of a flow, whose @cAS@ is null when the flow states none.
 flowSchema :: (Typeable flow, Generic flow, GToSchema (Rep flow)) => Proxy flow -> Declare (Definitions Schema) NamedSchema
-flowSchema = fmap (\(NamedSchema name s) -> NamedSchema name (s & required %~ filter (/= "cAS"))) . genericDeclareNamedSchema strippedSchemaOptions
+flowSchema = schemaNullAt "cAS"
+
+{- | The schema of a record one field of which can be null though it is no
+'Maybe': only a 'Maybe' field is left out of the required ones on its own.
+-}
+schemaNullAt :: (Typeable a, Generic a, GToSchema (Rep a)) => Text -> Proxy a -> Declare (Definitions Schema) NamedSchema
+schemaNullAt field = fmap (\(NamedSchema name s) -> NamedSchema name (s & required %~ filter (/= field))) . genericDeclareNamedSchema strippedSchemaOptions
 
 {- | A biosphere flow – an environmental exchange (resource extraction or
 emission). Always carries a `Compartment` identifying the medium.
@@ -576,8 +581,23 @@ data SupplierClaim
       ClaimByNameAlone !Text
     | -- | The number the supplier dataset is published under, as EcoSpold 1 writes it.
       ClaimByDatasetNumber !Int
+    | {- | The supplier that was found and recorded, with the database it was
+      found in. The line buys from that one or from nothing.
+      -}
+      ClaimRecorded !RecordedSupplier
     deriving (Eq, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierClaim)
+
+-- | A supplier as it was recorded when it was found. The line that buys from it carries its product.
+data RecordedSupplier = RecordedSupplier
+    { rsDatabase :: !SupplierHome
+    , rsActivity :: !UUID
+    }
+    deriving (Eq, Ord, Show, Generic, NFData, Store)
+    deriving (ToJSON, FromJSON) via (Stripped RecordedSupplier)
+
+instance ToSchema RecordedSupplier where
+    declareNamedSchema = schemaNullAt "database"
 
 -- | The supplier activity a claim names, when it names one by name.
 claimedName :: SupplierClaim -> Maybe Text
@@ -587,12 +607,26 @@ claimedName = \case
     ClaimByProduct -> Nothing
     ClaimById _ -> Nothing
     ClaimByDatasetNumber _ -> Nothing
+    ClaimRecorded _ -> Nothing
 
--- | The supplier activity a claim names, when it names one by identifier.
+{- | The supplier activity a claim names, when it names one by its identifier
+alone. A supplier that was recorded is one of a database: 'claimedRecord'.
+-}
 claimedId :: SupplierClaim -> Maybe UUID
 claimedId = \case
     ClaimById actId -> Just actId
+    ClaimRecorded _ -> Nothing
     ClaimByProduct -> Nothing
+    ClaimByName _ -> Nothing
+    ClaimByNameAlone _ -> Nothing
+    ClaimByDatasetNumber _ -> Nothing
+
+-- | The supplier a claim recorded, when it is one that was found.
+claimedRecord :: SupplierClaim -> Maybe RecordedSupplier
+claimedRecord = \case
+    ClaimRecorded supplier -> Just supplier
+    ClaimByProduct -> Nothing
+    ClaimById _ -> Nothing
     ClaimByName _ -> Nothing
     ClaimByNameAlone _ -> Nothing
     ClaimByDatasetNumber _ -> Nothing
@@ -608,6 +642,8 @@ data SupplierRequest = SupplierRequest
     -- ^ The supplier activity the input named, when it named one by name
     , srLocation :: !ExchangeLocation
     -- ^ The location the input stated
+    , srRecorded :: !(Maybe RecordedSupplier)
+    -- ^ The supplier recorded for the input, when it was
     }
     deriving (Eq, Ord, Show, Generic, NFData, Store)
 
@@ -618,6 +654,7 @@ supplierRequest name claim loc =
         { srProduct = name
         , srActivity = claimedName claim
         , srLocation = loc
+        , srRecorded = claimedRecord claim
         }
 
 -- | A request as a log line names it: @market for lime · lime (RoW)@.
@@ -943,6 +980,15 @@ exchangeActivityLinkId :: Exchange -> Maybe UUID
 exchangeActivityLinkId TechnosphereExchange{techActivityLinkId = linkId} = linkId
 exchangeActivityLinkId BiosphereExchange{} = Nothing
 exchangeActivityLinkId WasteExchange{waActivityLinkId = linkId} = linkId
+
+{- | The supplier a line names, for what shows or selects it: the one it is
+linked to, or the one recorded for it that no database holds. What computes
+reads the link alone.
+-}
+statedSupplier :: Exchange -> Maybe UUID
+statedSupplier ex = case exchangeActivityLinkId ex of
+    Just supplier -> Just supplier
+    Nothing -> rsActivity <$> claimedRecord (exchangeSupplierClaim ex)
 
 -- | What the source says about where an exchange happens.
 exchangeStatedLocation :: Exchange -> ExchangeLocation
@@ -2427,6 +2473,22 @@ data Block = Block
     }
     deriving (Generic, NFData, Store)
 
+{- | The process model of a database, and the variants of it that are made, each
+with the process it was given. A variant is made because someone asked: one
+whose cells are all filled is not, until then.
+-}
+data Recipes = Recipes
+    { rsBook :: !RecipeBook
+    , rsMade :: !(M.Map RecipeName (M.Map RowKey ProcessRef))
+    }
+    deriving (Eq, Show, Generic, NFData, Store)
+
+noRecipes :: Recipes
+noRecipes = Recipes{rsBook = emptyBook, rsMade = M.empty}
+
+madeVariants :: Recipes -> [(Variant, ProcessRef)]
+madeVariants recipes = [(Variant recipe row, ref) | (recipe, made) <- M.toList (rsMade recipes), (row, ref) <- M.toList made]
+
 -- | Complete database with indexes for efficient searches
 data Database = Database
     { -- UUID interning tables for ProcessId ↔ (UUID, UUID) conversion
@@ -2456,6 +2518,7 @@ data Database = Database
     , dbProductSystems :: ![ProductSystem] -- The product systems the source ships, with their parameter sets
     , dbReferenceConvention :: !ReferenceConvention -- How its inputs read a supplier whose reference is negative
     , dbBlocks :: !(M.Map UUID Block) -- Its whole processes, by activity: 'dbActivities' holds the process of each of their products
+    , dbRecipes :: !Recipes -- Its process model: 'dbActivities' holds the process of each variant made
     , -- Runtime-only fields (not serialized to cache)
       dbSynonymDB :: !(Maybe SynonymDB) -- Embedded synonym database for flow matching
     , dbFlowsByName :: !FlowsByName -- Biosphere flow name index for LCIA matching
@@ -2497,6 +2560,7 @@ instance Store Database where
             + getSize (dbProductSystems db)
             + getSize (dbReferenceConvention db)
             + getSize (dbBlocks db)
+            + getSize (dbRecipes db)
 
     poke db = do
         poke (dbProcessIdTable db)
@@ -2525,6 +2589,7 @@ instance Store Database where
         poke (dbProductSystems db)
         poke (dbReferenceConvention db)
         poke (dbBlocks db)
+        poke (dbRecipes db)
 
     -- Runtime-only fields are NOT serialized
 
@@ -2554,6 +2619,7 @@ instance Store Database where
         productSystems <- peek
         referenceConvention <- peek
         blocks <- peek
+        recipes <- peek
         when (fromIntegral biosphereCount /= V.length biosphereOrder) $ fail "the biosphere matrix does not have as many rows as the database says"
         bioMatrix <- either (fail . T.unpack) pure (biosphereMatrix biosphereOrder activityCount bioTriples)
         return
@@ -2581,6 +2647,7 @@ instance Store Database where
                 , dbProductSystems = productSystems
                 , dbReferenceConvention = referenceConvention
                 , dbBlocks = blocks
+                , dbRecipes = recipes
                 , -- Runtime-only fields set to defaults
                   dbSynonymDB = Nothing
                 , dbFlowsByName = FlowsByName M.empty
@@ -3066,6 +3133,10 @@ data LinkBlocker
       AliasConflict ![Text]
     | -- | A relink-mapping row named this demand and no supplier: the curator declined its link.
       AliasDeclined
+    | {- | The databases that hold the identifier of a recorded supplier, where the
+      one it was recorded in does not: linking to one of them would be a guess.
+      -}
+      RecordedInSeveral !(NonEmpty Text)
     deriving (Show, Eq, Ord, Generic, NFData, Store)
 
 {- | A property of a product, which shares can be divided on.
@@ -4036,7 +4107,7 @@ data BlockerReason = BlockerReason
     { brReason :: !Text
     , brDetail :: !(Maybe Text)
     }
-    deriving (Show, Eq, Generic, NFData)
+    deriving (Show, Eq, Ord, Generic, NFData)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped BlockerReason)
 
 {- | The wire spelling of a 'LinkBlocker' – single source of truth shared by the
@@ -4056,6 +4127,11 @@ blockerReason blocker = case blocker of
     AliasConflict targets ->
         BlockerReason "alias_conflict" (Just (T.intercalate " | " targets))
     AliasDeclined -> BlockerReason "alias_declined" Nothing
+    RecordedInSeveral databases -> BlockerReason "recorded_in_several" (Just (T.intercalate " | " (NE.toList databases)))
+
+-- | The demands a request left unsupplied, by the reason each was refused for.
+reasonCounts :: UnresolvedProduct -> M.Map BlockerReason Int
+reasonCounts = M.mapKeysWith (+) blockerReason . upBlockers
 
 {- | What a tally of refusals amounts to: one reason per wire code, each
 carrying the demands it refused, biggest first.
@@ -4067,15 +4143,12 @@ locations themselves are already listed by 'cdlLocationUnresolved'. A code's
 detail survives when every refusal under it states the same one, and is left
 out when they differ, no single one of them describing the group.
 -}
-reasonsOf :: M.Map LinkBlocker Int -> [(BlockerReason, Int)]
+reasonsOf :: M.Map BlockerReason Int -> [(BlockerReason, Int)]
 reasonsOf =
     sortOn (Down . snd) . map row . M.toList . M.fromListWith (M.unionWith (+)) . map coded . M.toList
   where
-    coded :: (LinkBlocker, Int) -> (Text, M.Map (Maybe Text) Int)
-    coded (blocker, n) = (brReason reason, M.singleton (brDetail reason) n)
-      where
-        reason :: BlockerReason
-        reason = blockerReason blocker
+    coded :: (BlockerReason, Int) -> (Text, M.Map (Maybe Text) Int)
+    coded (reason, n) = (brReason reason, M.singleton (brDetail reason) n)
 
     row :: (Text, M.Map (Maybe Text) Int) -> (BlockerReason, Int)
     row (code, details) = (BlockerReason code (soleDetail details), sum (M.elems details))

@@ -55,7 +55,7 @@ import Data.Indexing (groupInOrder)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.ActivityEntry (ActivityEntry, EntryText (..), readEntry)
 import Database.EntryKind (kindName)
-import Database.Line (Bought, ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, lookupUnit, productLine, supplierLine, treatmentLine, unitConfigOf, unitRefusal, unitRowsOf)
+import Database.Line (Bought, ProcessTexts (..), Quantity (..), UnitTable, buildActivity, flowLine, lookupUnit, productLine, recorded, supplierLine, treatmentLine, unitConfigOf, unitRefusal, unitRowsOf)
 import Database.RecipeFile
 import EcoSpold.Common (formatPlain)
 import Expr (CellRef (OwnColumn), Dialect (Volca), FormulaOf (..), RecipeLeaf (..), describeRefusal, evaluateFormula, fillFormula)
@@ -581,7 +581,7 @@ work context variant asked = case M.lookup variant (ixVariants model) of
         refusing [why | Just key <- reNamedBy . coReached <$> NE.toList met, Just why <- [M.lookup key (vaWithheld asked)]] ()
             *> case reWay reached of
                 Exchanged direction flow -> pure (flowLine flow direction amount comment)
-                Supplied taken supplier -> (\ref -> lineOf taken (boughtFrom ref) (Quantity amount (fst (reUnit reached)) comment)) <$> refOf supplier
+                Supplied taken supplier -> (\bought -> lineOf taken bought (Quantity amount (fst (reUnit reached)) comment)) <$> boughtOf supplier
       where
         reached :: Reached
         reached = coReached (NE.head met)
@@ -597,7 +597,7 @@ work context variant asked = case M.lookup variant (ixVariants model) of
         AsInput -> supplierLine
         AsWaste -> treatmentLine
 
-    refOf :: Supplier -> Known ProcessRef
-    refOf = \case
-        Recorded found -> pure (ProcessRef (siActivity found) (siProduct found))
-        OfModel bought@(Variant (RecipeName recipe) (RowKey key)) -> maybe (blocked (recipe <> ", " <> key <> ": no process is made of it")) named (M.lookup bought (cxAsked context))
+    boughtOf :: Supplier -> Known Bought
+    boughtOf = \case
+        Recorded found -> pure (recorded (siHome found) (ProcessRef (siActivity found) (siProduct found)))
+        OfModel bought@(Variant (RecipeName recipe) (RowKey key)) -> maybe (blocked (recipe <> ", " <> key <> ": no process is made of it")) (fmap (recorded Here) . named) (M.lookup bought (cxAsked context))

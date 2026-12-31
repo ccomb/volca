@@ -31,6 +31,9 @@ spec = describe "the wire shape of an exchange" $ do
         [keyOf "required" (toJSON s) >>= fields | s <- [toSchema (Proxy :: Proxy TechnosphereFlow), toSchema (Proxy :: Proxy BiosphereFlow), toSchema (Proxy :: Proxy WasteFlow)]]
             `shouldSatisfy` all (maybe False (\names -> "cAS" `notElem` names && "name" `elem` names))
 
+    it "does not promise the database of a recorded supplier, which is null for the one that holds the line" $
+        (keyOf "required" (toJSON (toSchema (Proxy :: Proxy RecordedSupplier))) >>= fields) `shouldBe` Just ["activity"]
+
     it "says nothing of it on a biosphere line, which designates no supplier" $
         keyOf "supplierClaim" (toJSON bioEx) `shouldBe` Nothing
 

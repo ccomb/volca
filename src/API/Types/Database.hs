@@ -217,9 +217,36 @@ data RelinkResponse = RelinkResponse
     , rrUnresolvedAfter :: Int
     , rrCrossDBLinks :: Int
     , rrDependsOn :: [Text]
+    , rrKept :: [Text]
+    {- ^ Suppliers of the process model that the mapping names and does not
+    move: one found once is found again by its identifier alone, and changed
+    in @suppliers.csv@.
+    -}
+    , rrElsewhere :: [SupplierElsewhere]
+    -- ^ Suppliers of the process model found in another database than the one recorded, whose amounts may differ
+    , rrSeveral :: [SupplierInSeveral]
+    -- ^ Suppliers of the process model that several databases hold and the one recorded does not: none is linked
+    , rrLost :: [Text]
+    -- ^ Suppliers of the process model that no database holds any more
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RelinkResponse)
+
+-- | A row of @suppliers.csv@ whose process another database than the one recorded holds.
+data SupplierElsewhere = SupplierElsewhere
+    { selSupplier :: Text
+    , selDatabase :: Text
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierElsewhere)
+
+-- | A row of @suppliers.csv@ whose process several databases hold, the one recorded not among them.
+data SupplierInSeveral = SupplierInSeveral
+    { sisSupplier :: Text
+    , sisDatabases :: [Text]
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SupplierInSeveral)
 
 {- | Request body for the relink endpoint. Both fields absent (an empty @{}@
 body) means a plain relink – re-resolve links within the existing pin. Both
@@ -251,12 +278,15 @@ data GapConsumerAPI = GapConsumerAPI
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped GapConsumerAPI)
 
 {- | One supplier gap, aggregated per (product name, supplier activity,
-location, unit) so @demandSum@ never mixes units. @supplierActivity@ is the
-activity the demands named, @null@ where they named none by name.
+location, unit) so @demandSum@ never mixes units, and per supplier where one was
+recorded: two suppliers of one product make two gaps, which nothing here tells
+apart but their consumers. @supplierActivity@ is the activity the demands
+named, @null@ where they named none by name.
 @reasons@ carries every stable blocker code the request was refused under ('Types.blockerReason'), plus
 @dangling_source_identity@ for inputs whose named source activity no dependency
-ships, and @unlinked_waste_input@ for treatment-side waste inputs with no
-internal producer. @reason@ and @detail@ are the first of them, kept so a client
+ships, @supplier_lost@ for a supplier that was found once and that no database
+holds any more, with the database it was found in, and @unlinked_waste_input@
+for treatment-side waste inputs with no internal producer. @reason@ and @detail@ are the first of them, kept so a client
 written before @reasons@ still decodes; what they answer moves all the same, and
 they cannot be made not to. @reason@ used to name whichever blocker the linking
 runs merged first and now names the most demanded, and @detail@ is left out

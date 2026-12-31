@@ -142,12 +142,11 @@ import Database.Author (
     unitsAdded,
     withStatedUnits,
  )
-import Service (ReferenceProductInfo (..), ServiceError (ActivityNotFound), TargetRef (..), buildCrossDBLinkMap, crossDBLinkIndex, crossDBLinksOf, mkActivitySummary, referenceProductOf, resolveActivityAndProcessId, resolveTarget)
+import Service (LinksByFlow, ReferenceProductInfo (..), ServiceError (ActivityNotFound), TargetRef (..), buildCrossDBLinkMap, crossDBLinkIndex, crossDBLinksOf, mkActivitySummary, referenceProductOf, resolveActivityAndProcessId, resolveTarget)
 import Types (
     Activity (..),
     BioDirection,
     Compartment,
-    CrossDBLink,
     Database (..),
     DatasetDates,
     Exchange (..),
@@ -191,7 +190,7 @@ data ProcessIn = ProcessIn
     { inDatabase :: Database
     , inProcessId :: ProcessId
     , inActivity :: Activity
-    , inLinks :: M.Map UUID CrossDBLink
+    , inLinks :: LinksByFlow
     }
 
 {- | Read a process to compare. Comparing computes nothing, so an activity the
@@ -1026,7 +1025,7 @@ limitComparison n c =
 processesOf :: Database -> [ProcessIn]
 processesOf db = zipWith (\pid act -> ProcessIn db pid act (crossDBLinksOf db index pid)) [0 ..] (V.toList (dbActivities db))
   where
-    index :: M.Map UUID (M.Map UUID CrossDBLink)
+    index :: M.Map UUID LinksByFlow
     index = crossDBLinkIndex db
 
 {- | SimaPro writes no name longer than its cut, so of two names cut alike one at

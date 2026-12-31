@@ -18,6 +18,7 @@ module API.DatabaseHandlers (
     loadDatabaseHandler,
     unloadDatabaseHandler,
     relinkDatabaseHandler,
+    relinkResponse,
     gapReportHandler,
     gapReportToAPI,
     gapReportOn,
@@ -224,6 +225,8 @@ import API.Types (
     ScenarioSaveRequest (..),
     SoftwareInfo (..),
     StreamedContent (..),
+    SupplierElsewhere (..),
+    SupplierInSeveral (..),
     SupplyMissingRequest (..),
     SynonymGroupsResponse (..),
     SystemModelAPI (..),
@@ -266,7 +269,7 @@ import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Replay (..), Required (..), Shape (..), Shipped (..), Work, exportName, openPackage, packageExport, packageWork, packagingAsked, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
-import Database.CrossLinking (IndexedDatabase (..))
+import Database.CrossLinking (IndexedDatabase (..), ModelLinks (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
     DeleteOutcome (..),
@@ -404,6 +407,7 @@ import Database.Manager (
     workPackage,
  )
 import qualified Database.Quality as Quality
+import Database.RecipeFile (DatabaseName (..), SupplierKey (..))
 import Database.RelinkMapping (readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution)
 import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveScenario, savedForExport)
@@ -556,15 +560,27 @@ relinkDatabaseHandler dbName req = do
         res <- liftIO act
         case res of
             Left err -> throwError err404{errBody = BSL.fromStrict $ T.encodeUtf8 err}
-            Right r ->
-                return
-                    RelinkResponse
-                        { rrDbName = rresDbName r
-                        , rrUnresolvedBefore = rresUnresolvedBefore r
-                        , rrUnresolvedAfter = rresUnresolvedAfter r
-                        , rrCrossDBLinks = rresCrossDBLinks r
-                        , rrDependsOn = rresDepsLoaded r
-                        }
+            Right result -> pure (relinkResponse result)
+
+relinkResponse :: RelinkResult -> RelinkResponse
+relinkResponse result =
+    RelinkResponse
+        { rrDbName = rresDbName result
+        , rrUnresolvedBefore = rresUnresolvedBefore result
+        , rrUnresolvedAfter = rresUnresolvedAfter result
+        , rrCrossDBLinks = rresCrossDBLinks result
+        , rrDependsOn = rresDepsLoaded result
+        , rrKept = map keyText (mlKept model)
+        , rrElsewhere = [SupplierElsewhere (keyText key) name | (key, DatabaseName name) <- M.toList (mlElsewhere model)]
+        , rrSeveral = [SupplierInSeveral (keyText key) [name | DatabaseName name <- toList names] | (key, names) <- M.toList (mlSeveral model)]
+        , rrLost = map keyText (mlLost model)
+        }
+  where
+    model :: ModelLinks
+    model = rresModel result
+
+    keyText :: SupplierKey -> Text
+    keyText (SupplierKey key) = key
 
 -- | Every change made to a database, oldest first, with its reason.
 databaseHistoryHandler :: Text -> AppM [DatabaseHistoryEntry]

@@ -241,7 +241,7 @@ spec = describe "Service.Compare" $ do
             notApplied ctx p (barleyLine (LineChanged SameFlow (Quantity 1 "kg") (Quantity 2 "kg"))) "Several lines answer to this flow: an edit would change each of them."
         it "sets the amount of a line supplied from another database" $ do
             (p, ctx) <- wheatIn [buysUnlinked oat 1] []
-            let fromGrains = p{inLinks = M.singleton (tfId oat) (oatFrom "grains-db")}
+            let fromGrains = p{inLinks = M.singleton (tfId oat) (pure (oatFrom "grains-db"))}
                 (answer, edits) = applicableChanges ctx fromGrains (changesQuery [] [ExchangeChange (tfId oat) "oat grain" Nothing (TechLine Input) (LineChanged SameFlow (Quantity 1 "kg") (Quantity 2 "kg"))])
             capExchanges answer `shouldBe` [OutcomeApplied]
             after <- applied ctx fromGrains edits

@@ -18,23 +18,67 @@ module RecipeFixture (
     ginningRef,
     n2oId,
     vocabulary,
+    fixtureUnits,
+    unitIdOf,
+    background,
+    homeDb,
+    recordedDb,
+    madeOf,
+    chainMade,
+    chainRecipes,
+    modelDb,
+    withModel,
+    withModelBeside,
+    share,
+    seedCotton,
     shouldBeNear,
+    built,
+    heldModel,
+    keysOf,
+    pidsOf,
+    inputsOf,
+    linesOf,
+    supplierHeld,
+    diggerRef,
+    digging,
+    activityMaking,
+    inserted,
+    buyingHere,
+    pressing,
+    pressed,
+    made,
+    judgedIn,
 ) where
 
+import Control.Concurrent.STM (atomically, modifyTVar')
 import Data.List (sort)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import qualified Data.Vector as V
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec (Expectation, expectationFailure)
 
-import CrossDBRegionalLCIAFixture (mkUUID)
-import Database.Line (unitTable)
-import Database.Recipe (Vocabulary (..))
-import Database.RecipeFile (FileName (..))
+import Config (defaultConfig)
+import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
+import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), FlowRef (..), ResolvedInsert (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, validateAuthored)
+import Database.Block (Row (..), Written (..), processesAlone, productKey, writtenOf)
+import Database.CrossLinking (buildIndexedDatabaseFromDB)
+import Database.Edit (createDatabase)
+import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
+import Database.MatrixBuild (findProducer)
+import Database.Rebuild (insertActivities, rebuildFromActivities)
+import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
+import Database.RecipeFile (FileName (..), Variant (..), readBook)
 import SubstanceRegistry (Cas (..))
-import Types (BiosphereFlow (..), Compartment (..), Medium (..), ProcessRef (..), TechnosphereFlow (..), Unit (..), processRefText)
+import SynonymDB (emptySynonymDB)
+import TestHelpers (dbConfigFor, install, mkActivity, withDataDirAt)
+import Types
 import UnitConversion (UnitConfig, buildFromCSV)
 
 compostRef, ureaRef, gridInRef, gridTrRef, lorryRef, heatRef, farmRef, farmTrRef, ginningRef :: ProcessRef
@@ -55,32 +99,135 @@ n2oId = mkUUID 201
 vocabulary :: Vocabulary
 vocabulary =
     Vocabulary
-        { vcUnits = unitTable units (M.fromList [(unitIdOf name, Unit{unitId = unitIdOf name, unitName = name, unitSymbol = name, unitComment = ""}) | name <- M.keys unitIds])
-        , vcTech = M.fromList [(prProduct ref, product' ref name unit) | (ref, name, unit) <- products]
+        { vcUnits = unitTable fixtureUnits (M.fromList [(unitIdOf name, Unit{unitId = unitIdOf name, unitName = name, unitSymbol = name, unitComment = ""}) | name <- M.keys unitIds])
+        , vcTech = M.fromList [(prProduct (suRef one), productOf one) | one <- suppliers]
         , vcBio = M.singleton n2oId BiosphereFlow{bfId = n2oId, bfName = "Dinitrogen monoxide", bfUnitId = unitIdOf "kg", bfSynonyms = M.empty, bfCAS = CasAbsent, bfSubstanceId = Nothing, bfCompartment = Just (Compartment Air Nothing)}
         , vcWaste = M.empty
         }
   where
-    units :: UnitConfig
-    units = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\nm3,volume,1\n")
+    productOf :: Supplied -> TechnosphereFlow
+    productOf one = TechnosphereFlow{tfId = prProduct (suRef one), tfName = suProduct one, tfUnitId = unitIdOf (suUnit one), tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
 
-    unitIds :: M.Map Text UUID
-    unitIds = M.fromList (zip ["kg", "t", "kWh", "MJ", "t*km", "m3"] (map mkUUID [901 ..]))
+-- | The units the fixture counts in.
+fixtureUnits :: UnitConfig
+fixtureUnits = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\nm3,volume,1\n")
 
-    unitIdOf :: Text -> UUID
-    unitIdOf name = M.findWithDefault UUID.nil name unitIds
+unitIds :: M.Map Text UUID
+unitIds = M.fromList (zip ["kg", "t", "kWh", "MJ", "t*km", "m3"] (map mkUUID [901 ..]))
 
-    products :: [(ProcessRef, Text, Text)]
-    products =
-        [ (compostRef, "compost", "kg")
-        , (ureaRef, "urea", "kg")
-        , (gridInRef, "electricity", "kWh")
-        , (lorryRef, "lorry transport", "t*km")
-        , (heatRef, "heat", "MJ")
-        ]
+unitIdOf :: Text -> UUID
+unitIdOf name = M.findWithDefault UUID.nil name unitIds
 
-    product' :: ProcessRef -> Text -> Text -> TechnosphereFlow
-    product' ref name unit = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf unit, tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
+-- | A process of the background database, as a row of @suppliers.csv@ says it.
+data Supplied = Supplied
+    { suRef :: ProcessRef
+    , suName, suPlace, suProduct, suUnit :: Text
+    }
+
+suppliers :: [Supplied]
+suppliers =
+    [ Supplied compostRef "compost production" "IN" "compost" "kg"
+    , Supplied ureaRef "urea production" "GLO" "urea" "kg"
+    , Supplied gridInRef "electricity supply" "IN" "electricity" "kWh"
+    , Supplied gridTrRef "electricity supply" "TR" "electricity" "kWh"
+    , Supplied lorryRef "lorry transport" "GLO" "lorry transport" "t*km"
+    , Supplied heatRef "heat from liquefied gas" "GLO" "heat" "MJ"
+    ]
+
+-- | The database the model buys from: each of its processes emits 0.1 kg of dinitrogen monoxide.
+background :: SimpleDatabase
+background =
+    SimpleDatabase
+        { sdbActivities = M.fromList [(productKey (suRef one), production one) | one <- suppliers]
+        , sdbTechFlows = vcTech vocabulary
+        , sdbBioFlows = vcBio vocabulary
+        , sdbWasteFlows = M.empty
+        , sdbUnits = unitRowsOf (vcUnits vocabulary)
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+  where
+    production :: Supplied -> Activity
+    production one =
+        (mkActivity (suName one) (productLine ReferenceProduct (suRef one) (Quantity 1 (unitIdOf (suUnit one)) Nothing) : emitted))
+            { activityLocation = suPlace one
+            , activityUnit = suUnit one
+            }
+
+    emitted :: [Exchange]
+    emitted = [flowLine flow Emission 0.1 Nothing | flow <- M.elems (vcBio vocabulary)]
+
+-- | The database that holds the model, before any process: it knows what the background one does, and what the model makes.
+homeDb :: Database
+homeDb =
+    (mkDB 0 [] [])
+        { dbTechFlows = M.union (M.fromList [(prProduct ref, productMade ref name) | (ref, name) <- [(farmRef, "seed cotton"), (ginningRef, "cotton fibre")]]) (sdbTechFlows background)
+        , dbBioFlows = sdbBioFlows background
+        , dbWasteFlows = sdbWasteFlows background
+        , dbUnits = sdbUnits background
+        , dbDependsOn = ["background"]
+        }
+  where
+    productMade :: ProcessRef -> Text -> TechnosphereFlow
+    productMade ref name = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
+
+-- | The processes of the model that can be made, as ordinary written ones.
+recordedDb :: Either Text Database
+recordedDb = do
+    book <- either (Left . T.unlines . NE.toList) Right (readBook chainFiles)
+    let made = generate vocabulary book (M.fromList [(variant, VariantAsked (Right ref) M.empty) | (variant, ref) <- chainMade])
+    rebuildFromActivities fixtureUnits homeDb (processesAlone (M.fromList [(productKey (gpProcess one), gpActivity one) | one <- M.elems (gnReady made)]))
+
+-- | The variants of the model that are made, each with its process.
+chainMade :: [(Variant, ProcessRef)]
+chainMade = [(Variant "farm" "IN organic", farmRef), (Variant "farm" "TR conventional", farmTrRef), (Variant "ginning" "IN organic", ginningRef)]
+
+-- | A model of these files, these variants of it being made.
+madeOf :: M.Map FileName Text -> [(Variant, ProcessRef)] -> Recipes
+madeOf files made =
+    Recipes
+        { rsBook = either (error . T.unpack . T.unlines . NE.toList) id (readBook files)
+        , rsMade = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) ref) | (variant, ref) <- made]
+        }
+
+chainRecipes :: Recipes
+chainRecipes = madeOf chainFiles chainMade
+
+-- | A database that holds this model, and no written process.
+modelDb :: Recipes -> Either Text Database
+modelDb recipes = rebuildFromActivities fixtureUnits homeDb (processesAlone M.empty){wrRecipes = recipes}
+
+-- | An engine that holds the model, written in a database of its own and linked to the one it buys from.
+withModel :: (DatabaseManager -> IO a) -> IO a
+withModel = withModelBeside background (modelDb chainRecipes)
+
+-- | The same, these being the database it buys from and the one that holds the model.
+withModelBeside :: SimpleDatabase -> Either Text Database -> (DatabaseManager -> IO a) -> IO a
+withModelBeside sold holding act =
+    withSystemTempDirectory "volca-model" $ \root -> withDataDirAt root $ do
+        manager <- initDatabaseManager defaultConfig UseCache
+        supplying <- held (rebuildFromActivities fixtureUnits homeDb{dbDependsOn = []} (processesAlone (sdbActivities sold)))
+        install manager "background" supplying
+        atomically $ do
+            modifyTVar' (dmAvailableDbs manager) (M.insert "background" (dbConfigFor "background"))
+            modifyTVar' (dmIndexedDbs manager) (M.insert "background" (buildIndexedDatabaseFromDB "background" emptySynonymDB supplying))
+        -- Created as a person creates it, for its home and its settings; then given its content.
+        (created, _) <- held =<< createDatabase manager "model" ["background"]
+        db <- held holding
+        install manager "model" db{dbBuiltWith = dbBuiltWith (ldDatabase created)}
+        atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = ldConfig created}) "model")
+        _ <- held =<< relinkDatabase manager "model"
+        act manager
+  where
+    held :: Either Text a -> IO a
+    held = either (fail . T.unpack) pure
+
+-- | What the fibre of one hectare of the first chain weighs in the value of its seed cotton, and what one kilogram of it takes.
+share, seedCotton :: Double
+share = 340 * 1.60 / (340 * 1.60 + 560 * 0.25)
+seedCotton = 1000 / 340 * share
 
 -- | The model as a person sends it, no supplier and no flow looked for yet.
 sentFiles :: M.Map FileName Text
@@ -175,13 +322,13 @@ sentFiles =
 
 -- | The same model once every supplier and flow has been found.
 chainFiles :: M.Map FileName Text
-chainFiles = foldr identified (changed "flows.csv" "kg,,," ("kg,," <> UUID.toText n2oId <> ",") sentFiles) suppliers
+chainFiles = foldr identified (changed "flows.csv" "kg,,," ("kg,," <> UUID.toText n2oId <> ",") sentFiles) found
   where
     identified :: (Text, ProcessRef) -> M.Map FileName Text -> M.Map FileName Text
     identified (words', ref) = changed "suppliers.csv" (words' <> ",,,") (words' <> "," <> processRefText ref <> ",,")
 
-    suppliers :: [(Text, ProcessRef)]
-    suppliers =
+    found :: [(Text, ProcessRef)]
+    found =
         [ ("compost,kg", compostRef)
         , ("urea,kg", ureaRef)
         , ("IN,electricity,kWh", gridInRef)
@@ -207,3 +354,63 @@ shouldBeNear got wanted
 
     near :: Double -> Double -> Bool
     near x y = abs (x - y) <= 1e-9 * max (abs x) (abs y)
+
+-- | The database that holds the model, as the engine has it now.
+heldModel :: DatabaseManager -> IO Database
+heldModel manager = getDatabase manager "model" >>= maybe (fail "the model is not loaded") (pure . ldDatabase)
+
+built :: Either Text a -> IO a
+built = either (fail . T.unpack) pure
+
+keysOf :: Database -> S.Set ProcessRef
+keysOf = S.fromList . map (uncurry ProcessRef) . V.toList . dbProcessIdTable
+
+pidsOf :: [ProcessRef] -> Database -> [ProcessId]
+pidsOf refs db = [pid | ref <- refs, Just pid <- [findProcessId db (prActivity ref) (prProduct ref)]]
+
+inputsOf :: ProcessRef -> Database -> [Exchange]
+inputsOf ref db = [line | pid <- pidsOf [ref] db, line <- exchanges (dbActivities db V.! fromIntegral pid), not (exchangeIsReference line)]
+
+-- | What the lines of a process buy or emit, with how much.
+linesOf :: ProcessRef -> Database -> [(UUID, Double)]
+linesOf ref db = [(maybe (exchangeFlowId line) rsActivity (claimedRecord (exchangeSupplierClaim line)), exchangeAmount line) | line <- inputsOf ref db]
+
+-- | Whether each line of the first that buys the product of the second finds its supplier in this database.
+supplierHeld :: ProcessRef -> ProcessRef -> Database -> [Bool]
+supplierHeld buyer supplier db = [isJust (findProducer (dbProcessIdLookup db) line) | line <- inputsOf buyer db, exchangeFlowId line == prProduct supplier]
+
+-- | A process written by hand beside the model, which it can buy compost from.
+diggerRef :: ProcessRef
+diggerRef = ProcessRef (mkUUID 22) (mkUUID 101)
+
+digging :: ResolvedInsert
+digging = inserted diggerRef (activityMaking "Digger" diggerRef)
+
+activityMaking :: Text -> ProcessRef -> Activity
+activityMaking name ref = mkActivity name [productLine ReferenceProduct ref (Quantity 1 (unitIdOf "kg") Nothing)]
+
+inserted :: ProcessRef -> Activity -> ResolvedInsert
+inserted ref activity = ResolvedInsert{riRow = ProcessRow ref activity, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+
+-- | The files with the compost bought from this process of the same database.
+buyingHere :: ProcessRef -> M.Map FileName Text -> M.Map FileName Text
+buyingHere ref = changed "suppliers.csv" ("compost,background,compost production,IN,compost,kg," <> processRefText compostRef) ("compost,,Digger,FR,compost,kg," <> processRefText ref)
+
+-- | A process written by its author, making compost and oil, beside the model of these files.
+pressing :: M.Map FileName Text -> IO Database
+pressing files = do
+    (rows, _) <- either (fail . show) pure (validateAuthored (judgedIn homeDb) [press])
+    db <- built (insertActivities fixtureUnits rows homeDb)
+    built (rebuildFromActivities fixtureUnits db (writtenOf db){wrRecipes = madeOf files chainMade})
+  where
+    press :: AuthoredActivity
+    press = AuthoredActivity{aaName = "Press", aaLocation = "IN", aaDescription = [], aaProducts = SharedByShares (AtLeastTwo (SharedProduct (made "compost" 2) 40) (SharedProduct (made "oil" 1) 60) []), aaExchanges = [AuthoredLine AuthoredBio{abFlow = FlowById n2oId, abDirection = Emission, abAmount = 0.1, abUnit = Just "kg", abComment = Nothing, abSpread = Nothing} FromCall], aaEntries = []}
+
+pressed :: Text -> ProcessRef
+pressed product' = ProcessRef (authoredActivityUUID "Press" "IN") (authoredProductUUID product' "kg")
+
+made :: Text -> Double -> AuthoredProduct
+made name amount = AuthoredProduct{apName = name, apAmount = amount, apUnit = "kg", apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing}
+
+judgedIn :: Database -> AuthorContext
+judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}

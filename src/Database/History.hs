@@ -54,7 +54,7 @@ import Database.Author (
     sharedBy,
     statedProducts,
  )
-import Database.Block (Row, listed, resolveRow, rowActivity)
+import Database.Block (ResolvedRow, listed, resolveRow, resolvedActivity)
 import Database.Journal (
     Change (..),
     CreatedProcess (..),
@@ -152,8 +152,8 @@ namerFor = \case
                         ]
             }
   where
-    rowTitled :: Row -> Text
-    rowTitled row = titled (activityName (rowActivity row)) (activityLocation (rowActivity row))
+    rowTitled :: ResolvedRow -> Text
+    rowTitled row = titled (activityName (resolvedActivity row)) (activityLocation (resolvedActivity row))
 
 describeJournal :: Namer -> [JournalEvent] -> [HistoryLine]
 describeJournal namer = map line

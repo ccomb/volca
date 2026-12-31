@@ -66,6 +66,14 @@ module Database.CrossLinking (
     -- * Main Functions
     findSupplierInIndexedDBs,
     findSupplierByActivityProduct,
+    findRecordedSupplier,
+    holdersOf,
+    Answer (..),
+    whoAnswers,
+    RowStanding (..),
+    standings,
+    ModelLinks (..),
+    modelLinks,
     findWasteTreatmentAcrossDatabases,
     findWasteTreatmentByActivity,
     WasteTreatmentMatch (..),
@@ -102,17 +110,22 @@ import qualified Data.Text as T
 import Data.UUID (UUID)
 
 import qualified Data.Vector as V
+import Database.Allocation (producerKeyOf)
+import Database.RecipeFile (DatabaseName (..), Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey, SupplierRow (..), SupplierWords (..), bookSheets)
 import Method.Types (Location (..))
 import OlcaSchema.ProductKey (OpenLcaProduct, openLcaId)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeName)
 import Types (
     Activity (..),
+    ActivityMap,
     Database (..),
     Exchange,
     GeographyPolicy (..),
     LinkBlocker (..),
     LocationKind (..),
     ProcessRef (..),
+    Recipes (..),
+    RecordedSupplier (..),
     ReferenceConvention (..),
     ReferenceSign,
     SimpleDatabase (..),
@@ -803,20 +816,27 @@ findWasteTreatmentByActivity ::
     UUID ->
     WasteTreatmentMatch
 findWasteTreatmentByActivity LinkingContext{lcIndexedDatabases} actUUID flowUUID =
-    -- One database filing the flow both ways answers once, by its waste entry.
-    case M.toList (M.fromListWith (\_ kept -> kept) (asWaste <> asProduct)) of
+    case M.toList (holdersOf lcIndexedDatabases (ProcessRef actUUID flowUUID)) of
         [(dbN, entry)] -> WasteMatched entry dbN
         [] -> WasteNoMatch
         matches -> WasteAmbiguous (map fst matches)
+
+{- | The databases that hold a process under this very identifier, each with its
+entry, whether it files the flow as a waste it treats or as a product. One
+filing it both ways answers once, by its waste entry.
+-}
+holdersOf :: [IndexedDatabase] -> ProcessRef -> M.Map Text SupplierEntry
+holdersOf databases ref = M.fromListWith (\_ kept -> kept) (asWaste <> asProduct)
   where
+    asWaste, asProduct :: [(Text, SupplierEntry)]
     asWaste =
         [ (idbName idb, entry)
-        | idb <- lcIndexedDatabases
-        , Just entries <- [M.lookup flowUUID (idbWasteTreatmentByFlowUUID idb)]
+        | idb <- databases
+        , Just entries <- [M.lookup (prProduct ref) (idbWasteTreatmentByFlowUUID idb)]
         , entry <- entries
-        , seActivityUUID entry == actUUID
+        , seActivityUUID entry == prActivity ref
         ]
-    asProduct = [(dbN, entry) | (entry, dbN) <- findSupplierByActivityProduct lcIndexedDatabases (ProcessRef actUUID flowUUID)]
+    asProduct = [(dbN, entry) | (entry, dbN) <- findSupplierByActivityProduct databases ref]
 
 {- | Find a supplier across all loaded databases (using pre-built indexes)
 This is the fast O(1) lookup version.
@@ -1192,6 +1212,121 @@ findSupplierByActivityProduct idbs ref =
     | idb <- idbs
     , Just entry <- [M.lookup ref (idbByActivityProduct idb)]
     ]
+
+-- | Which database answers a line whose supplier was recorded with its identifier.
+data Answer
+    = Answered !DatabaseName
+    | AnsweredNowhere
+    | -- | Several hold the identifier, and none is the one recorded: nothing tells them apart.
+      AnsweredBySeveral !(NonEmpty DatabaseName)
+    deriving (Show, Eq)
+
+{- | The database recorded, as long as it holds the identifier; otherwise the
+only one that does, a database being renamed or replaced by a later release.
+-}
+whoAnswers ::
+    -- | The database recorded with the supplier
+    DatabaseName ->
+    -- | The databases that hold its identifier
+    [DatabaseName] ->
+    Answer
+whoAnswers home holders
+    | home `elem` holders = Answered home
+    | otherwise = case holders of
+        [] -> AnsweredNowhere
+        [only] -> Answered only
+        one : others -> AnsweredBySeveral (one :| others)
+
+{- | The supplier recorded for a line that takes this flow, in the database that
+answers it, or why none is linked: 'Nothing' when no database holds it any
+more. One recorded in the database of the line itself is asked of no other.
+-}
+findRecordedSupplier :: LinkingContext -> RecordedSupplier -> UUID -> Either (Maybe LinkBlocker) (SupplierEntry, Text)
+findRecordedSupplier LinkingContext{lcIndexedDatabases} supplier flow = case rsDatabase supplier of
+    Here -> Left Nothing
+    In home -> case whoAnswers home (map DatabaseName (M.keys holders)) of
+        Answered (DatabaseName name) -> maybe (Left Nothing) (\entry -> Right (entry, name)) (M.lookup name holders)
+        AnsweredNowhere -> Left Nothing
+        AnsweredBySeveral several -> Left (Just (RecordedInSeveral (NE.map (\(DatabaseName name) -> name) several)))
+  where
+    holders :: M.Map Text SupplierEntry
+    holders = holdersOf lcIndexedDatabases (ProcessRef (rsActivity supplier) flow)
+
+-- | How a supplier of a process model that was found once stands, in a database linked to others.
+data RowStanding
+    = Stands
+    | -- | Held by another database than the one recorded, renamed or released since.
+      StandsElsewhere !DatabaseName
+    | Lost
+    | InSeveral !(NonEmpty DatabaseName)
+    deriving (Eq, Show)
+
+{- | How each row of @suppliers.csv@ that has an identifier stands, whether a
+line reads it or not, by the rules that link the lines ('whoAnswers' and
+'producerKeyOf').
+-}
+standings ::
+    [IndexedDatabase] ->
+    -- | The processes of the database that holds the model
+    ActivityMap ->
+    Recipes ->
+    M.Map SupplierKey RowStanding
+standings databases own recipes = M.mapMaybe row (shSuppliers (bookSheets (rsBook recipes)))
+  where
+    row :: SupplierRow -> Maybe RowStanding
+    row (Ordinary _ found) = standing <$> found
+    row (Made _) = Nothing
+
+    standing :: SupplierId -> RowStanding
+    standing supplier = case siHome supplier of
+        Here
+            | isJust (producerKeyOf own (siActivity supplier, siProduct supplier)) -> Stands
+            | otherwise -> Lost
+        In home -> case whoAnswers home (map DatabaseName (M.keys (holdersOf databases (supplierRef supplier)))) of
+            Answered name
+                | name == home -> Stands
+                | otherwise -> StandsElsewhere name
+            AnsweredNowhere -> Lost
+            AnsweredBySeveral names -> InSeveral names
+
+supplierRef :: SupplierId -> ProcessRef
+supplierRef supplier = ProcessRef (siActivity supplier) (siProduct supplier)
+
+-- | What a relink says of the suppliers a process model recorded. One that stands where it was, and that no mapping names, is not told.
+data ModelLinks = ModelLinks
+    { mlKept :: ![SupplierKey]
+    -- ^ Named by the mapping, and not moved by it: a recorded supplier is found by its identifier alone
+    , mlElsewhere :: !(M.Map SupplierKey DatabaseName)
+    , mlSeveral :: !(M.Map SupplierKey (NonEmpty DatabaseName))
+    , mlLost :: ![SupplierKey]
+    }
+    deriving (Eq, Show)
+
+modelLinks ::
+    LinkingContext ->
+    -- | The processes of the database that holds the model
+    ActivityMap ->
+    Recipes ->
+    ModelLinks
+modelLinks ctx own recipes =
+    ModelLinks
+        { mlKept = [key | (key, Stands) <- told, key `M.member` named]
+        , mlElsewhere = M.fromDistinctAscList [(key, name) | (key, StandsElsewhere name) <- told]
+        , mlSeveral = M.fromDistinctAscList [(key, names) | (key, InSeveral names) <- told]
+        , mlLost = [key | (key, Lost) <- told]
+        }
+  where
+    told :: [(SupplierKey, RowStanding)]
+    told = M.toAscList (standings (lcIndexedDatabases ctx) own recipes)
+
+    named :: M.Map SupplierKey SupplierRow
+    named = M.filter namedByMapping (shSuppliers (bookSheets (rsBook recipes)))
+
+    -- As a line that says these words, and no identifier, would ask.
+    namedByMapping :: SupplierRow -> Bool
+    namedByMapping (Ordinary said found) =
+        aliasApplies ctx SupplierQuery{sqProductName = swProduct said, sqSupplierActivity = Nothing, sqLocation = swPlace said, sqUnit = swUnit said, sqClaimedProcess = supplierRef <$> found}
+    namedByMapping (Made _) = False
 
 {- | Match locations with hierarchy fallback
 

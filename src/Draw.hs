@@ -45,7 +45,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Data.Word (Word64)
 import Spread (Spread, pattern LognormalSpread, pattern NormalSpread, pattern TriangularSpread, pattern UniformSpread)
-import Types (Exchange (..), SupplierClaim (..), UUID, exchangeFlowId, exchangeIsProductOutput, locationCode)
+import Types (Exchange (..), RecordedSupplier (..), SupplierClaim (..), UUID, exchangeFlowId, exchangeIsProductOutput, locationCode)
 
 -- | What a run is drawn from: two runs of one seed draw the same numbers.
 newtype Seed = Seed Word64
@@ -89,6 +89,7 @@ supplierOf = \case
         ClaimByName name -> "name:" <> name
         ClaimByNameAlone name -> "alone:" <> name
         ClaimByDatasetNumber number -> "number:" <> T.pack (show number)
+        ClaimRecorded supplier -> "id:" <> UUID.toText (rsActivity supplier)
 
 {- | A line a run draws: its key, with the key's part of every hash computed
 once. Built from the key alone, so the two cannot disagree.

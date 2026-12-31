@@ -55,6 +55,7 @@ import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), EditR
 import Database.ExportSupplier (Reader (..), Suppliers (..), noDependencies, unnamedWarnings)
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..), Provenance (..), changesReport)
 import Database.Journal (Stated (..), noteFrom, nothingStated)
+import Database.Line (Quantity (..), productLine)
 import Database.Loader (GapReport (..), countUnlinkedExchanges, gapReportForLoaded)
 import Database.Manager (
     CachePolicy (..),
@@ -68,11 +69,13 @@ import Database.Manager (
     recordDependencies,
     unloadDatabase,
  )
+import Database.Rebuild (insertActivities)
 import Database.SystemModel (Traced (..), parseSystemModel, takenProcesses, traceOf, tracedRule)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (getDatabaseUploadsDir)
+import RecipeFixture (built, buyingHere, chainFiles, chainMade, chainRecipes, diggerRef, digging, farmRef, fixtureUnits, inputsOf, inserted, keysOf, madeOf, modelDb, supplierHeld, unitIdOf)
 import Service (noExclusions)
-import TestHelpers (heldOpen, modelDividingBy, withScratchDataDir, withinTolerance)
+import TestHelpers (heldOpen, mkActivity, modelDividingBy, withScratchDataDir, withinTolerance)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -92,15 +95,19 @@ import Types (
     Reading (..),
     SimpleDatabase (..),
     StatedAmount (..),
+    SupplierClaim (..),
     TechRole (..),
     TechnosphereFlow (..),
+    claimedRecord,
     exchangeAmount,
     exchangeFlowId,
     exchangeIsProductOutput,
     exchangeIsReference,
+    exchangeSupplierClaim,
     exchanges,
     findProcessId,
     getActivity,
+    noRecipes,
     packExchanges,
     processRefText,
     toSimpleDatabase,
@@ -422,6 +429,29 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                 report `shouldSatisfy` isInfixOf ("Changes made on " <> parentName <> ", the parent this database is divided from")
                 report `shouldSatisfy` isInfixOf "Reason: Prices 2026"
 
+    describe "a child of a database that holds a process model" $ do
+        it "has the processes of the model as ordinary ones, their suppliers still recorded" $ do
+            parent <- built (modelDb chainRecipes)
+            child <- childUnder (dividingBy "price" []) parent
+            dbRecipes child `shouldBe` noRecipes
+            keysOf child `shouldBe` keysOf parent
+            map (claimedRecord . exchangeSupplierClaim) (inputsOf farmRef child) `shouldBe` map (claimedRecord . exchangeSupplierClaim) (inputsOf farmRef parent)
+
+        it "takes no namesake for a supplier the model recorded" $ do
+            parent <- built (modelDb chainRecipes >>= insertActivities fixtureUnits [digging])
+            child <- childUnder (dividingBy "price" []) parent
+            supplierHeld farmRef diggerRef child `shouldBe` [False]
+
+        it "has a line of the model that bought a coproduct buy what the coproduct displaces" $ do
+            let kept = ProcessRef (UUID.fromWords64 24 0) (UUID.fromWords64 111 0)
+                bought = kept{prProduct = prProduct diggerRef}
+                row role ref amount = productLine role ref (Quantity amount (unitIdOf "kg") Nothing)
+                press = inserted kept (mkActivity "Press" [row ReferenceProduct kept 1, row Coproduct bought 2])
+            parent <- built (modelDb (madeOf (buyingHere bought chainFiles) chainMade) >>= insertActivities fixtureUnits [press, digging])
+            child <- childUnder (dividingBy "price" [(bought, diggerRef)]) parent
+            [exchangeSupplierClaim ex | ex <- inputsOf farmRef child, exchangeFlowId ex == prProduct diggerRef] `shouldBe` [ClaimById (prActivity diggerRef)]
+            supplierHeld farmRef diggerRef child `shouldBe` [True]
+
     describe "a child substituting a coproduct" $ do
         it "leaves the whole block to the cheese, credited with the milk powder the whey displaces" $
             withSource wheyCSV $ \manager -> do
@@ -718,6 +748,17 @@ substitutingWhey parent product =
         , "ratio = 0.25"
         , "reason = \"Whey replaces milk powder in pig feed, by its solids.\""
         ]
+
+-- | A model dividing every block by this property, but for the coproducts that each displace as much of a process.
+dividingBy :: Text -> [(ProcessRef, ProcessRef)] -> Text
+dividingBy property displacing =
+    T.unlines (["name = \"Displacing\"", "version = \"1.0.0\"", "[allocation]", "default = \"" <> property <> "\""] <> concatMap one displacing)
+  where
+    one :: (ProcessRef, ProcessRef) -> [Text]
+    one (coproduct, replaced) = ["[[substitutions]]", "coproduct = \"" <> processRefText coproduct <> "\"", "replaces = \"" <> processRefText replaced <> "\"", "ratio = 1", "reason = \"One takes the place of the other in the field.\""]
+
+childUnder :: Text -> Database -> IO Database
+childUnder text parent = either (fail . show) pure (parseSystemModel text) >>= \model -> childOf fixtureUnits model parent >>= built
 
 -- | A model pricing every block and setting A to 1, with these lines after.
 settingA :: Text -> Text

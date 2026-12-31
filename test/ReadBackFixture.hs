@@ -4,6 +4,7 @@
 module ReadBackFixture (
     databaseFormats,
     exportedAs,
+    exportedBeside,
     throughFile,
     readBack,
 ) where
@@ -16,7 +17,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
 import Database.Export (Beyond (..), Exported (..), ExportedAs (..), bytesOf, serializeDatabase)
-import Database.ExportSupplier (noDependencies)
+import Database.ExportSupplier (Dependencies, noDependencies)
 import Database.FlowRenaming (RenamingTables (..))
 import Database.Loader (defaultBuildInputs, loadDatabase)
 import Database.Upload (DatabaseFormat (..))
@@ -32,7 +33,11 @@ databaseFormats = [EcoSpold2, EcoSpold1, SimaProCSV, ILCDProcess, OpenLcaPackage
 
 -- | The database written in this format, or why the format refuses it.
 exportedAs :: UnitConfig -> DatabaseFormat -> Database -> Either Text Exported
-exportedAs units format = serializeDatabase tables (fromGregorian 2026 12 30) format M.empty (Right noDependencies) described
+exportedAs = exportedBeside (Right noDependencies)
+
+-- | The same, its inputs bought from the suppliers these name in other databases.
+exportedBeside :: Either Text Dependencies -> UnitConfig -> DatabaseFormat -> Database -> Either Text Exported
+exportedBeside dependencies units format = serializeDatabase tables (fromGregorian 2026 12 30) format M.empty dependencies described
   where
     described :: ExportedAs
     described = ExportedAs "kitchen" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty

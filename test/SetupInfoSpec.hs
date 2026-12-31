@@ -184,7 +184,7 @@ what is under test, and a fixture producing a chosen pair of them would be
 three databases of scaffolding.
 -}
 refusedAs :: M.Map LinkBlocker Int -> IO DatabaseSetupInfo
-refusedAs blockers = requestsRefused [(SupplierRequest "wheat" Nothing LocationNone, blockers)]
+refusedAs blockers = requestsRefused [(SupplierRequest "wheat" Nothing LocationNone Nothing, blockers)]
 
 -- | Setup info for a database whose linker refused each request the given ways.
 requestsRefused :: [(SupplierRequest, M.Map LinkBlocker Int)] -> IO DatabaseSetupInfo
@@ -309,7 +309,7 @@ spec = do
         it "counts one reason once, whatever locations it was refused at" $ do
             info <-
                 requestsRefused
-                    [ (SupplierRequest "wheat" Nothing (fromString loc), M.singleton (LocationUnavailable (T.pack loc)) 1)
+                    [ (SupplierRequest "wheat" Nothing (fromString loc) Nothing, M.singleton (LocationUnavailable (T.pack loc)) 1)
                     | loc <- ["FR", "DE", "IT"]
                     ]
             missingRows info `shouldBe` [("location_unavailable", 3, Nothing)]
@@ -324,7 +324,7 @@ spec = do
     -- dataset of the dependency is missing.
     describe "buildLoadedSetupInfo (requests naming an activity)" $ do
         it "names the activity, and the locations each reason refused it at" $ do
-            let lime = SupplierRequest "lime" (Just "market for lime")
+            let lime place = SupplierRequest "lime" (Just "market for lime") place Nothing
             info <-
                 requestsRefused
                     [ (lime "RoW", M.singleton NoNameMatch 2)
@@ -339,16 +339,16 @@ spec = do
         it "lists each activity a product was asked from apart" $ do
             info <-
                 requestsRefused
-                    [ (SupplierRequest "lime" (Just "market for lime") "RoW", M.singleton NoNameMatch 2)
-                    , (SupplierRequest "lime" (Just "lime production") "RoW", M.singleton NoNameMatch 1)
+                    [ (SupplierRequest "lime" (Just "market for lime") "RoW" Nothing, M.singleton NoNameMatch 2)
+                    , (SupplierRequest "lime" (Just "lime production") "RoW" Nothing, M.singleton NoNameMatch 1)
                     ]
             map msSupplierActivity (dsiMissingSuppliers info) `shouldBe` [Just "market for lime", Just "lime production"]
 
         -- The page shows ten products, however many activities or locations
         -- each was asked at.
         it "keeps ten products however many requests one of them makes" $ do
-            let electricity = [(SupplierRequest "electricity" Nothing (fromString ('L' : show i)), M.singleton NoNameMatch 5) | i <- [1 .. 12 :: Int]]
-                others = [(SupplierRequest ("product " <> T.pack (show i)) Nothing LocationNone, M.singleton NoNameMatch 1) | i <- [1 .. 10 :: Int]]
+            let electricity = [(SupplierRequest "electricity" Nothing (fromString ('L' : show i)) Nothing, M.singleton NoNameMatch 5) | i <- [1 .. 12 :: Int]]
+                others = [(SupplierRequest ("product " <> T.pack (show i)) Nothing LocationNone Nothing, M.singleton NoNameMatch 1) | i <- [1 .. 10 :: Int]]
             info <- requestsRefused (electricity <> others)
             let products = map msProductName (dsiMissingSuppliers info)
             length products `shouldBe` 10

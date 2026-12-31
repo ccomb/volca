@@ -1,4 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The processes a model makes, with their amounts, and what keeps a variant from being one.
@@ -24,7 +23,7 @@ import Database.Recipe
 import Database.RecipeFile
 import RecipeFixture
 import SubstanceRegistry (Cas (..))
-import Types (Activity (..), BioDirection (..), Exchange (..), ProcessRef (..), Unit (..), WasteFlow (..), exchangeIsReference, exchanges, processRefText)
+import Types (Activity (..), BioDirection (..), Exchange (..), ProcessRef (..), Unit (..), WasteFlow (..), exchangeAmount, exchangeComment, exchangeFlowId, exchangeIsReference, exchanges, processRefText, statedSupplier)
 
 spec :: Spec
 spec = describe "Recipe" $ do
@@ -168,7 +167,7 @@ spec = describe "Recipe" $ do
             book <- reading discarded
             let waste = WasteFlow{wfId = prProduct compostRef, wfName = "compost", wfUnitId = mkUUID 901, wfSynonyms = M.empty, wfCAS = CasAbsent, wfSubstanceId = Nothing}
             made <- readyOf farmIn (generate vocabulary{vcWaste = M.singleton (wfId waste) waste} book (asked book))
-            [waActivityLinkId line | line@WasteExchange{} <- exchanges (gpActivity made)] `shouldBe` [Just (prActivity compostRef)]
+            [statedSupplier line | line@WasteExchange{} <- exchanges (gpActivity made)] `shouldBe` [Just (prActivity compostRef)]
 
         it "is drawn from nature for a resource" $ do
             made <- generated (farm "[[emissions]]" "[[resources]]") >>= readyOf farmIn
@@ -260,11 +259,6 @@ farmTr = Variant "farm" "TR conventional"
 ginningIn = Variant "ginning" "IN organic"
 ginningTr = Variant "ginning" "TR conventional"
 
--- | What the fibre of one hectare of the first chain weighs in the value of its seed cotton, and what one kilogram of it takes.
-share, seedCotton :: Double
-share = 340 * 1.60 / (340 * 1.60 + 560 * 0.25)
-seedCotton = 1000 / 340 * share
-
 reading :: M.Map FileName Text -> IO RecipeBook
 reading = either (fail . T.unpack . T.intercalate "\n" . NE.toList) pure . readBook
 
@@ -289,10 +283,10 @@ amountsOf :: Variant -> Generated -> [(UUID, Double)]
 amountsOf variant made = [reached line | process <- foldMap pure (M.lookup variant (gnReady made)), line <- exchanges (gpActivity process), not (exchangeIsReference line)]
   where
     reached :: Exchange -> (UUID, Double)
-    reached = \case
-        TechnosphereExchange{techActivityLinkId = link, techFlowId = flow, techAmount = amount} -> (fromMaybe flow link, amount)
-        BiosphereExchange{bioFlowId = flow, bioAmount = amount} -> (flow, amount)
-        WasteExchange{waActivityLinkId = link, waFlowId = flow, waAmount = amount} -> (fromMaybe flow link, amount)
+    reached line = (supplierOrFlow line, exchangeAmount line)
+
+supplierOrFlow :: Exchange -> UUID
+supplierOrFlow line = fromMaybe (exchangeFlowId line) (statedSupplier line)
 
 blockedBy :: Variant -> Generated -> [Text]
 blockedBy variant = maybe [] (map blockingText . NE.toList) . M.lookup variant . gnBlocked
@@ -365,16 +359,10 @@ sourced :: [Text] -> M.Map FileName Text
 sourced rows = M.insert "sources.csv" (T.unlines ("table,row,column,unit,source" : rows)) chainFiles
 
 commentOf :: UUID -> GeneratedProcess -> Maybe Text
-commentOf reached made = firstOf [comment | line <- exchanges (gpActivity made), (to, comment) <- [about line], to == reached]
+commentOf reached made = firstOf [exchangeComment line | line <- exchanges (gpActivity made), supplierOrFlow line == reached]
   where
     firstOf :: [Maybe Text] -> Maybe Text
     firstOf = foldr const Nothing
-
-    about :: Exchange -> (UUID, Maybe Text)
-    about = \case
-        TechnosphereExchange{techActivityLinkId = link, techFlowId = flow, techComment = comment} -> (fromMaybe flow link, comment)
-        BiosphereExchange{bioFlowId = flow, bioComment = comment} -> (flow, comment)
-        WasteExchange{waActivityLinkId = link, waFlowId = flow, waComment = comment} -> (fromMaybe flow link, comment)
 
 treatment :: Text
 treatment =
