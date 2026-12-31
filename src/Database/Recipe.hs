@@ -460,21 +460,21 @@ given context recipe written scope =
     units :: UnitTable
     units = vcUnits (cxVocabulary context)
 
-    said :: Text -> Text
-    said = saidAt recipe (writtenAt written)
+    said :: (Eq part) => (RecipeLine -> part) -> Text -> Text
+    said part = saidAt recipe (writtenAt part written)
 
     amount :: Sourced Double
-    amount = finite (said "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
+    amount = finite (said rlAmount "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
 
     -- The line is written in the unit of what it reaches, so the database need not record its own.
     convertible :: Known Text
     convertible
         | isKnownUnit (unitConfigOf units) (rlUnit line) = pure (rlUnit line)
-        | otherwise = snd <$> unitNamed units said (rlUnit line)
+        | otherwise = snd <$> unitNamed units (said rlUnit) (rlUnit line)
 
     counted :: [Text] -> Double -> Text -> Reached -> Known Counted
     counted sources stated unit reached = case inUnit unit (snd (reUnit reached)) stated of
-        Nothing -> blocked (said (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))
+        Nothing -> blocked (said (\one -> (rlUnit one, rlTarget one)) (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))
         Just amount' -> pure Counted{coReached = reached, coAmount = amount', coSources = sources}
 
     inUnit :: Text -> Text -> Double -> Maybe Double
@@ -607,7 +607,7 @@ work context variant asked = case M.lookup variant (ixVariants model) of
         own = linesFor recipe (vrKey variant)
 
         addedLines :: [LineName]
-        addedLines = [rlName line | VariantLine{vlException = Just Exception{exForm = Adds line}} <- own]
+        addedLines = [rlName line | VariantLine line (AddedBy _) <- own]
 
         takenBy :: [(LineName, Meeting)]
         takenBy = [(rlName (gvLine one), meeting (coReached reached)) | one@Given{gvCounts = Right reached} <- gives]

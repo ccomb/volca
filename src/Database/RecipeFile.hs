@@ -55,6 +55,7 @@ module Database.RecipeFile (
     Exception (..),
     ExceptionForm (..),
     VariantLine (..),
+    LineMade (..),
     linesFor,
     writtenAt,
     acceptedFor,
@@ -107,7 +108,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (fold)
 import Data.Functor.Contravariant (contramap)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (find, mapAccumL, sort, sortOn, (\\))
+import Data.List (find, mapAccumL, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
@@ -283,7 +284,6 @@ data Problem = Problem
     { pbFile :: !FileName
     , pbSaid :: !Text
     }
-    deriving (Eq)
 
 type Checked = Validation (NonEmpty Problem)
 
@@ -608,33 +608,50 @@ data ExceptionForm
       Accepts !Text !Double
     deriving (Eq, Show)
 
--- | A line as it is for one variant, with the exception that made it so.
+-- | A line as it is for one variant, and what made it so.
 data VariantLine = VariantLine
     { vlLine :: !RecipeLine
-    , vlException :: !(Maybe Exception)
+    , vlMade :: !LineMade
     }
     deriving (Eq, Show)
 
--- | Where a line is written, as its faults say it.
-writtenAt :: VariantLine -> Text
-writtenAt one = maybe ("line " <> lineText (rlName (vlLine one))) exceptionPlace (vlException one)
+data LineMade
+    = AsWritten
+    | -- | The line of the recipe, and the exception that changes some of its parts.
+      ReplacedBy !RecipeLine !Exception
+    | AddedBy !Exception
+    deriving (Eq, Show)
+
+{- | Where one part of a line is written, as its faults say it: in the exception
+only when the exception changed that part.
+-}
+writtenAt :: (Eq part) => (RecipeLine -> part) -> VariantLine -> Text
+writtenAt part one = case vlMade one of
+    AsWritten -> linePlace (vlLine one)
+    ReplacedBy before why
+        | part before == part (vlLine one) -> linePlace before
+        | otherwise -> exceptionPlace why
+    AddedBy why -> exceptionPlace why
+
+linePlace :: RecipeLine -> Text
+linePlace line = "line " <> lineText (rlName line)
 
 exceptionPlace :: Exception -> Text
 exceptionPlace one = "exception " <> rowText (exVariant one) <> ", " <> exceptionSubject (exForm one)
 
 linesFor :: Recipe -> RowKey -> [VariantLine]
-linesFor recipe variant = concatMap kept (rcLines recipe) <> [VariantLine line (Just one) | one@Exception{exForm = Adds line} <- own]
+linesFor recipe variant = concatMap kept (rcLines recipe) <> [VariantLine line (AddedBy one) | one@Exception{exForm = Adds line} <- own]
   where
     own :: [Exception]
     own = filter ((== variant) . exVariant) (rcExceptions recipe)
 
     kept :: RecipeLine -> [VariantLine]
-    kept line = fromMaybe [VariantLine line Nothing] (listToMaybe (mapMaybe (excepted (rlName line)) own))
+    kept line = fromMaybe [VariantLine line AsWritten] (listToMaybe (mapMaybe (excepted line) own))
 
-    excepted :: LineName -> Exception -> Maybe [VariantLine]
-    excepted name one = case exForm one of
-        Replaces line | rlName line == name -> Just [VariantLine line (Just one)]
-        Removes line | line == name -> Just []
+    excepted :: RecipeLine -> Exception -> Maybe [VariantLine]
+    excepted before one = case exForm one of
+        Replaces line | rlName line == rlName before -> Just [VariantLine line (ReplacedBy before one)]
+        Removes line | line == rlName before -> Just []
         Replaces _ -> Nothing
         Removes _ -> Nothing
         Adds _ -> Nothing
@@ -861,13 +878,20 @@ exceptionOf recipe part =
     check =
         needed textValue "check" part `andThen` \key -> case find ((== key) . ckKey) (rcChecks recipe) of
             Nothing -> refuse ("no check is named " <> key)
-            Just one -> refusing [ptSays part "the left side of this check reads no column, so that an accepted value would always pass: turn its two sides round" | null (ckLeft one)] key
+            Just one -> refusing [ptSays part "the left side of this check reads no column, so that an accepted value would always pass: turn its two sides round" | not (readsColumn (rcComputed recipe) (ckLeft one))] key
 
     has :: Text -> Bool
     has key = M.member key (ptValues part)
 
     refuse :: Text -> Checked a
     refuse = failure . ptSays part
+
+-- | Whether a formula reads a table, through the values its recipe computes too. One that goes round in circles is refused elsewhere.
+readsColumn :: Map Text (FormulaOf RecipeLeaf) -> FormulaOf RecipeLeaf -> Bool
+readsColumn computed = any $ \case
+    Cell (OwnColumn name) -> maybe True (readsColumn (M.delete name computed)) (M.lookup name computed)
+    Cell (TableColumn _ _) -> True
+    Total _ _ -> True
 
 -- | A line once what an exception says of it stands in place of what the recipe says.
 replaced :: RecipeLine -> Part -> Checked RecipeLine
@@ -1447,10 +1471,16 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
         says = inFileAt file (exceptionPlace one)
 
         made :: RecipeLine -> Survey
-        made new = (lineSaid says new){svProblems = svProblems (lineSaid says new) \\ foldMap (svProblems . lineSaid says) (find ((== rlName new) . rlName) (rcLines recipe))}
+        made new = maybe (lineSaid says new) (changes new) (find ((== rlName new) . rlName) (rcLines recipe))
+
+        -- A line repeated over a list cannot be replaced.
+        changes :: RecipeLine -> RecipeLine -> Survey
+        changes new before =
+            (if rlAmount new == rlAmount before then mempty else formulaOver says [variants] (rlAmount new))
+                <> (if rlTarget new == rlTarget before then mempty else target says [variants] (rlTarget new))
 
     line :: RecipeLine -> Survey
-    line one = lineSaid (inFileAt file (writtenAt (VariantLine one Nothing))) one
+    line one = lineSaid (inFileAt file (linePlace one)) one
 
     lineSaid :: (Text -> Problem) -> RecipeLine -> Survey
     lineSaid says one = case rlForEach one of
