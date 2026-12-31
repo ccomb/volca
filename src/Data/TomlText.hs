@@ -110,7 +110,9 @@ parted end = \case
     rest -> rest
 
 lineEndOf :: Text -> Text
-lineEndOf text = if "\r\n" `T.isInfixOf` text then "\r\n" else "\n"
+lineEndOf text
+    | "\r\n" `T.isInfixOf` text = "\r\n"
+    | otherwise = "\n"
 
 -- | The keys that do not say the same, with what they are to say, 'Nothing' for one to take out.
 differences :: Layout -> Object -> Object -> [(Text, Maybe Value)]

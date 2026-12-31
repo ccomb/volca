@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | A TOML text made to say something else, what is not asked about left as its author wrote it.
@@ -6,6 +7,7 @@ module TomlTextSpec (spec) where
 import Control.Monad (forM_)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
+import Data.List ((\\))
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -60,6 +62,10 @@ farm =
         , "amount = 3"
         ]
 
+-- | The same, each block without a table of its own: every value can then be changed where it stands.
+flat :: Text
+flat = replaced "[exceptions.replace]\namount = 3\n" "replace = { amount = 3 } # not 2\n" farm
+
 asSaid :: Text -> IO (KM.KeyMap Value)
 asSaid = either (fail . T.unpack) pure . saidByToml
 
@@ -84,6 +90,23 @@ inBlock place change = entries (zipWith one [0 ..])
 
 on :: KM.Key -> (Value -> Value) -> KM.KeyMap Value -> KM.KeyMap Value
 on key change = KM.mapWithKey (\held value -> if held == key then change value else value)
+
+-- | The value with one of those it holds made another, for each of them.
+oneChanged :: Value -> [Value]
+oneChanged = \case
+    Object fields -> [Object (KM.insert key other fields) | (key, value) <- KM.toList fields, other <- oneChanged value]
+    Array items -> [Array (items V.// [(place, other)]) | (place, value) <- zip [0 ..] (V.toList items), other <- oneChanged value]
+    String text -> [String (text <> " \"more\" # [x]")]
+    Number n -> [Number (n + 1.5)]
+    Bool b -> [Bool (not b)]
+    Null -> []
+
+-- | The value with one of those it holds taken out, for each of them.
+oneLess :: Value -> [Value]
+oneLess = \case
+    Object fields -> concat [Object (KM.delete key fields) : [Object (KM.insert key other fields) | other <- oneLess value] | (key, value) <- KM.toList fields]
+    Array items -> concat [Array (V.ifilter (\at _ -> at /= place) items) : [Array (items V.// [(place, other)]) | other <- oneLess value] | (place, value) <- zip [0 ..] (V.toList items)]
+    _other -> []
 
 replaced :: Text -> Text -> Text -> Text
 replaced old new text
@@ -161,6 +184,20 @@ spec = do
             text <- either (fail . T.unpack) pure (tomlSaying layout said "")
             asSaid text >>= (`shouldBe` said)
             text `shouldSatisfy` T.isPrefixOf "name = "
+        it "changes each value in turn and nothing else, whatever is written around it" $ do
+            said <- asSaid flat
+            forM_ (oneChanged (Object said)) $ \case
+                Object fields -> do
+                    text <- saying (const fields) flat
+                    length (T.lines flat \\ T.lines text) `shouldSatisfy` (<= 5)
+                _other -> pure ()
+        it "takes each entry and each block out in turn" $ do
+            said <- asSaid flat
+            forM_ (oneLess (Object said)) $ \case
+                Object fields -> do
+                    text <- saying (const fields) flat
+                    (T.lines text \\ T.lines flat) `shouldSatisfy` ((<= 1) . length)
+                _other -> pure ()
         it "refuses what TOML cannot say" $
             tomlSaying layout (KM.singleton "x" Null) farm `shouldSatisfy` either (const True) (const False)
   where
