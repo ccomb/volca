@@ -18,6 +18,7 @@ import Data.ByteString.Builder (toLazyByteString)
 import qualified Data.ByteString.Lazy as BL
 import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -32,6 +33,7 @@ import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
 import API.Terms (acceptedFromCookie, databasesNamed, termsMiddleware)
+import API.Types (RecipesFromRequest (..))
 import DependencyLicenceSpec (climate, collection, dependency, managerOn, root, rootPid)
 import qualified Method.Types as M
 import Types
@@ -135,6 +137,9 @@ spec = do
 
         it "reads the databases a score difference opens into" $
             databasesNamed methodGet ["api", "v1", "db", "mine", "activity", "p", "score-difference"] [("open_database", Just "bafu"), ("other_open_database", Just "agb")] Nothing `shouldBe` ["mine", "bafu", "agb"]
+
+        it "reads the database whose processes a family is made of" $
+            databasesNamed methodPost ["api", "v1", "db", "mine", "recipes", "from"] [] (Just (toJSON (RecipesFromRequest ("p" :| []) (Just "bafu")))) `shouldBe` ["mine", "bafu"]
 
         it "reads a database a substitution reaches into" $
             databasesNamed methodPost ["api", "v1", "db", "mine", "activity", "p", "inventory"] [] (Just (object ["substitutions" .= [object ["from" .= ("p1" :: Text), "to" .= ("bafu::p2" :: Text)]]]))

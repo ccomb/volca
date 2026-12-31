@@ -16,6 +16,7 @@ module API.Terms (
 import API.Auth (parseCookieValue)
 import Data.Aeson (Value (..), encode, object, (.=))
 import qualified Data.Aeson as A
+import qualified Data.Aeson.KeyMap as KM
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -59,12 +60,12 @@ acceptedFromCookie header =
 
 {- | The databases a request reads: the one its path names, unless the route
 only manages it; the one it compares with, and those a score difference opens
-into; and every one a reference in its
-body names as @database::process@, the way a substitution reaches into another
-database.
+into; the one its body names as @otherDatabase@; and every one a reference in
+its body names as @database::process@, the way a substitution reaches into
+another database.
 -}
 databasesNamed :: Method -> [Text] -> Query -> Maybe Value -> [Text]
-databasesNamed method path query body = named path ++ compared ++ maybe [] referencedDatabases body
+databasesNamed method path query body = named path ++ compared ++ maybe [] (\sent -> besides sent ++ referencedDatabases sent) body
   where
     named ("api" : "v1" : "db" : name : rest) | not (manages rest) = [name]
     named _ = []
@@ -74,6 +75,10 @@ databasesNamed method path query body = named path ++ compared ++ maybe [] refer
     manages (route : _) = route `elem` ["setup", "load", "unload", "licence", "release", "accept-substitution", "add-dependency", "remove-dependency", "set-data-path", "finalize"]
 
     compared = [decodeUtf8Lenient v | (key, Just v) <- query, key `elem` ["other_database", "open_database", "other_open_database"]]
+
+    besides :: Value -> [Text]
+    besides (Object fields) | Just (String other) <- KM.lookup "otherDatabase" fields = [other]
+    besides _ = []
 
 -- | The databases named by the @database::process@ references anywhere in a request.
 referencedDatabases :: Value -> [Text]
