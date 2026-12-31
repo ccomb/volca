@@ -13,6 +13,8 @@ import Data.Aeson (Value (..), encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
+import Data.Either (isLeft)
+import Data.Foldable (for_)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -587,6 +589,44 @@ planRecipesSpec = do
             rtChanged told `shouldBe` [Changed{chKey = Left "grid_in", chBefore = Just (processRefText gridInRef), chAfter = Just (processRefText gridTrRef), chDatabase = Just "background"}]
             map fst (linesOf (minted "ginning" "IN organic") after) `shouldContain` [prActivity gridTrRef]
 
+    describe "tryRecipes" $ do
+        it "refuses with the words of the write, and otherwise plans what the write does" $ do
+            db <- held
+            let answers = [(planRecipes given files, tryRecipes given files) | given <- [beside emptyDb, beside db], files <- M.singleton "farms.toml" Nothing : map (M.map Just) everyKind]
+            for_ answers $ \case
+                (Left why, Left alike) -> alike `shouldBe` why
+                (Left why, Right tried) -> trRefusals tried `shouldBe` NE.toList why
+                (Right _, Left why) -> expectationFailure ("the write takes what the trial refuses: " <> show why)
+                (Right planned, Right tried) -> do
+                    trRefusals tried `shouldBe` []
+                    trReport tried `shouldBe` plReport planned
+                    fmap rwFiles (trWritten tried) `shouldBe` fmap rwFiles (plWritten planned)
+                    fmap ((`M.withoutKeys` M.keysSet (trHeldBack tried)) . rwMade) (trWritten tried) `shouldBe` fmap rwMade (plWritten planned)
+            [any kind answers | kind <- [isLeft . snd, either (const False) (not . null . trRefusals) . snd, either (const False) (not . M.null . trHeldBack) . snd]] `shouldBe` [True, True, True]
+
+        it "makes a process that only a check holds back, with the one that buys from it, and says so" $ do
+            let files = M.adjust (<> "\n[[checks]]\ncheck = \"yield\"\nname = \"Yield\"\nleft = \"yield\"\nright = 2000\nwithin = 5\n") "farm.toml" chainFiles
+                low = Blocking "farm.toml, check yield: 1700 where 2000 is expected, within 5"
+                high = Blocking "farm.toml, check yield: 3800 where 2000 is expected, within 5"
+            tried <- trying (beside emptyDb) files
+            trRefusals tried `shouldBe` []
+            trHeldBack tried `shouldBe` M.fromList [(farmIn, low :| []), (farmTr, high :| []), (ginningIn, low :| [])]
+            fmap (M.keys . rwMade) (trWritten tried) `shouldBe` Just [farmIn, farmTr, ginningIn]
+            rtMade (trReport tried) `shouldBe` M.empty
+
+        it "keeps a process already made that a check refuses, and says the refusal" $ do
+            db <- held
+            tried <- trying (beside db) checked
+            trRefusals tried `shouldBe` refusals (beside db) checked
+            (fmap rwMade (trWritten tried), trStopped tried) `shouldBe` (Just M.empty, M.empty)
+            M.keys (trHeldBack tried) `shouldBe` [ginningIn]
+
+        it "stops a process already made that has no number any more, with the reason" $ do
+            db <- held
+            tried <- trying (beside db) (changed "chain.csv" "180,0,30" "180,,30" chainFiles)
+            trStopped tried `shouldBe` M.singleton ginningIn (Blocking "chain.csv, IN organic: lpg_ginning is empty" :| [])
+            fmap rwMade (trWritten tried) `shouldBe` Just (M.singleton ginningIn Nothing)
+
     describe "readRecipes" $ do
         it "gives the files as they are kept, and what blocks the variants that are not made" $ do
             db <- held
@@ -628,6 +668,27 @@ planRecipesSpec = do
     -- What a write does, done.
     writing :: WriteContext -> M.Map FileName Text -> IO (Database, RecipesReport)
     writing given files = planning given files >>= \planned -> (,) <$> applying given planned <*> pure (plReport planned)
+
+    trying :: WriteContext -> M.Map FileName Text -> IO Tried
+    trying given = either (fail . T.unpack . T.unlines . NE.toList) pure . tryRecipes given . M.map Just
+
+    -- Files that a write takes, refuses, or takes in part.
+    everyKind :: [M.Map FileName Text]
+    everyKind =
+        [ sentFiles
+        , chainFiles
+        , filledCell
+        , renamed
+        , checked
+        , oneMore
+        , withoutOrganic
+        , withAltitude chainFiles
+        , changed "chain.csv" "IN,1700" "IN," chainFiles
+        , changed "suppliers.csv" "compost,background" "compost,nowhere" sentFiles
+        , excepting "ginning.toml" "IN organic" ["line = \"rail\"", "add = { kind = \"input\", supplier = \"lorry\", amount = 1, unit = \"t*km\" }"] sentFiles
+        , M.adjust (<> "[[inputs]]\n") "farm.toml" chainFiles
+        , changed "farm.toml" "production, {chain}" "production, {place}" (changed "chain.csv" "TR conventional,TR" "TR conventional,IN" sentFiles)
+        ]
 
     refusals :: WriteContext -> M.Map FileName Text -> [Text]
     refusals given = refusalsOf . planRecipes given . M.map Just
