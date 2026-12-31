@@ -1,0 +1,245 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | What a write of a process model would change, scored without writing it: the
+same scores as the write gives, and nothing left behind.
+-}
+module RecipeTrialSpec (spec) where
+
+import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
+import Control.Monad (void)
+import Data.Bifunctor (first)
+import qualified Data.ByteString as BS
+import Data.JournalFile (noOrigin)
+import Data.List (sort, sortOn)
+import qualified Data.Map.Strict as M
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.VisibleFiles (listDirectoryRecursive)
+import System.Environment (getEnv)
+import Test.Hspec
+
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..))
+import Database.Block (processName, rowActivity)
+import Database.Edit (RecipesSent (..), WriteVerb (..), refusalMessage, writeActivities, writeRecipes)
+import Database.Journal (nothingStated)
+import Database.Manager (CollectionName (..), DatabaseManager (..), LoadedDatabase (..), loadDatabase, unloadDatabase)
+import Database.Recipe (Blocking (..))
+import Database.RecipeFile (FileName, RecipeName (..), RowKey (..), Variant (..))
+import FlowFactorsSpec (carbonDioxideIn, methodNamed)
+import Method.Types (MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
+import RecipeFixture
+import RecipeScoresSpec (apart, counted, scoresUnder, warming, writeModel)
+import RecipeTrial
+import Types
+
+spec :: Spec
+spec = describe "a change of a process model, tried" $ do
+    it "scores as the write will, each process that changes and those that buy from it, before and after" $
+        sameAsWritten counted sentFiles (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
+            `shouldReturn` [("farm for IN organic", "changes"), ("ginning for IN organic", "changes")]
+
+    it "gives the numbers a person computes" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            trial <- trying manager (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
+            let farm hectare = warming * (5000 / hectare * 0.3 + 5000 * 0.015 * 0.01 * 44 / 28 / hectare)
+            [(was, is) | TriedProcess{tpVariant = Variant "farm" _, tpFate = Changes before after} <- tlProcesses trial, Right was <- [scoreIn before], Right is <- [scoreIn after]]
+                `shouldSatisfy` \case
+                    [(was, is)] -> abs (was - farm 1700) < 1e-9 && abs (is - farm 2550) < 1e-9
+                    _ -> False
+            tlUnchanged trial `shouldBe` 1
+
+    it "scores a process that appears, and one that leaves" $ do
+        sameAsWritten counted sentFiles oneMore
+            `shouldReturn` [("farm for IN modern", "appears"), ("ginning for IN modern", "appears")]
+        sameAsWritten counted oneMore sentFiles
+            `shouldReturn` [("farm for IN modern", "leaves"), ("ginning for IN modern", "leaves")]
+
+    it "scores an emission that no process of the database had" $
+        sameAsWritten inBothGases sentFiles withMethane
+            `shouldReturn` [("farm for IN organic", "changes"), ("farm for TR conventional", "changes"), ("ginning for IN organic", "changes")]
+
+    it "takes for each place the factor of that place" $ do
+        sameAsWritten byPlace (M.adjust (<> "FR,grid_in\n") "place.csv" sentFiles) (M.adjust (<> "FR,grid_in\n") "place.csv" (changed "chain.csv" "TR conventional,TR,3800" "TR conventional,TR,1900" oneMoreElsewhere))
+            `shouldReturn` [("farm for FR modern", "appears"), ("farm for TR conventional", "changes"), ("ginning for FR modern", "appears")]
+        sameAsWritten byPlace (M.adjust (<> "FR,grid_in\n") "place.csv" oneMoreElsewhere) sentFiles
+            `shouldReturn` [("farm for FR modern", "leaves"), ("ginning for FR modern", "leaves")]
+
+    it "leaves the engine and its files as they were" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            before <- scoresUnder counted manager "model"
+            heldBefore <- heldModel manager
+            filesBefore <- onDisk
+            void (trying manager withMethane)
+            heldAfter <- heldModel manager
+            heldAfter `shouldHoldAs` heldBefore
+            onDisk `shouldReturn` filesBefore
+            scoresUnder counted manager "model" >>= (`shouldBeNear` byRef before) . byRef
+            built =<< unloadDatabase manager "model"
+            void (built =<< loadDatabase manager "model")
+            reloaded <- heldModel manager
+            keysOf reloaded `shouldBe` keysOf heldBefore
+
+    it "keeps the scores of today of a process that could not be made any more, and says why" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            trial <- trying manager (changed "chain.csv" "180,0,30" "180,,30" sentFiles)
+            [(tpVariant one, why) | one@TriedProcess{tpFate = Stops _ why} <- tlProcesses trial] `shouldBe` [(Variant "ginning" "IN organic", pure (Blocking "chain.csv, IN organic: lpg_ginning is empty"))]
+            tlRefusals trial `shouldSatisfy` (not . null)
+
+    it "scores a process that a check holds back, and names the check" $
+        withCreated apart $ \manager _ -> do
+            trial <- trying manager (M.adjust (<> "\n[[checks]]\ncheck = \"yield\"\nname = \"Yield\"\nleft = \"yield\"\nright = 3800\nwithin = 5\n") "farm.toml" sentFiles)
+            sortOn fst [(tpVariant one, tpHeldBack one) | one <- tlProcesses trial, not (null (tpHeldBack one))]
+                `shouldBe` [ (variant, [Blocking "farm.toml, check yield: 1700 where 3800 is expected, within 5"])
+                           | variant <- [Variant "farm" "IN organic", Variant "ginning" "IN organic"]
+                           ]
+            [() | TriedProcess{tpFate = Appears computed} <- tlProcesses trial, Right _ <- [scoreIn computed]] `shouldBe` [(), (), ()]
+
+    it "names the processes written by hand that buy from one that changes" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            void (built . first refusalMessage =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [spinning])
+            trial <- trying manager (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
+            [(processName (rowActivity (byProcess one)), byBuysFrom one) | one <- tlBuyers trial] `shouldBe` [("Spinning (IN)", minted "ginning" "IN organic")]
+
+    it "scores what a loaded database that buys from this one would refuse to write, and says that refusal" $
+        withCreated apart $ \manager created -> do
+            writeModel manager
+            atomically (modifyTVar' (dmLoadedDbs manager) (M.insert "clothes" created{ldDatabase = homeDb{dbDependsOn = ["model"]}}))
+            trial <- trying manager (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
+            tlRefusals trial `shouldBe` ["Cannot edit model: still required by clothes. Unload dependents first."]
+            length (tlProcesses trial) `shouldBe` 2
+
+    it "changes nothing when the files are the ones written" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            trial <- trying manager sentFiles
+            (length (tlProcesses trial), tlUnchanged trial, tlRefusals trial) `shouldBe` (0, 3, [])
+
+    it "refuses a database it cannot write in, files that mean nothing, and more processes than the engine scores at once" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            let asking = asked (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
+                refused what = either refusalOf (const "tried") <$> tryModel manager what
+            refused asking{taDatabase = "nowhere"} >>= (`shouldBe` "not loaded: nowhere")
+            refused asking{taDatabase = "background"} >>= (`shouldBe` "not writable: background")
+            refused asking{taFiles = M.singleton "farm.toml" (Just "name = ")} >>= (`shouldSatisfy` T.isPrefixOf "malformed: ")
+            refused asking{taLimit = \n -> if n > 1 then Just (T.pack (show n) <> " processes") else Nothing} >>= (`shouldBe` "too many: 2 processes")
+  where
+    oneMore, oneMoreElsewhere, withMethane :: M.Map FileName Text
+    oneMore = adding "IN modern" "IN"
+    oneMoreElsewhere = adding "FR modern" "FR"
+    withMethane =
+        M.adjust (<> T.unlines ["", "[[emissions]]", "line   = \"methane\"", "flow   = \"common.methane\"", "amount = \"1 / yield\"", "unit   = \"kg\""]) "farm.toml" $
+            M.adjust (<> "methane,Methane,air,,kg,,,burnt in the field\n") "flows.csv" $
+                changed "common.csv" "lorry,lpg_heat,n2o\nlorry,lpg_heat,n2o" "lorry,lpg_heat,n2o,methane\nlorry,lpg_heat,n2o,methane" sentFiles
+
+    adding :: Text -> Text -> M.Map FileName Text
+    adding chain place =
+        M.adjust (<> "3," <> chain <> ",compost,2000\n") "fertiliser_use.csv" $
+            M.adjust (<> chain <> "," <> place <> ",2100,0.01,340,560,1.60,0.25,180,0,30\n") "chain.csv" sentFiles
+
+    spinning :: AuthoredActivity
+    spinning =
+        AuthoredActivity
+            { aaName = "Spinning"
+            , aaLocation = "IN"
+            , aaDescription = []
+            , aaProducts = OneProduct (made "yarn" 1)
+            , aaExchanges = [AuthoredLine AuthoredTechInput{atiProvider = processRefText (minted "ginning" "IN organic"), atiAmount = 1.1, atiUnit = Just "kg", atiComment = Nothing, atiSpread = Nothing} FromCall]
+            , aaEntries = []
+            }
+
+    refusalOf :: TrialRefusal -> Text
+    refusalOf = \case
+        TooMany why -> "too many: " <> why
+        NothingToTry why -> case refusalMessage why of
+            said
+                | "nowhere" `T.isInfixOf` said -> "not loaded: nowhere"
+                | "background is a database this engine reads" `T.isPrefixOf` said -> "not writable: background"
+                | otherwise -> "malformed: " <> said
+
+{- | Try these files on a model of the first ones, then write them: every
+process the trial scores must score the same once written, every other keep its
+score, and none that changed be left unsaid. What the trial said of each is
+given.
+-}
+sameAsWritten :: MethodCollection -> M.Map FileName Text -> M.Map FileName Text -> IO [(Text, Text)]
+sameAsWritten collection first' second' = withCreated apart $ \manager _ -> do
+    writing manager first'
+    before <- byRef <$> scoresUnder collection manager "model"
+    trial <- trying manager second'
+    tlRefusals trial `shouldBe` []
+    writing manager second'
+    after <- byRef <$> scoresUnder collection manager "model"
+    [(tpProcess one, score) | one <- tlProcesses trial, Just computed <- [beforeOf (tpFate one)], Right score <- [scoreIn computed]]
+        `shouldBeNear` [one | one@(ref, _) <- before, ref `elem` map tpProcess (tlProcesses trial)]
+    [(tpProcess one, score) | one <- tlProcesses trial, Just computed <- [afterOf (tpFate one)], Right score <- [scoreIn computed]]
+        `shouldBeNear` [one | one@(ref, _) <- after, ref `elem` map tpProcess (tlProcesses trial)]
+    let untold = filter ((`notElem` map tpProcess (tlProcesses trial)) . fst)
+    untold after `shouldBeNear` untold before
+    pure (sort [(recipe <> " for " <> key, called (tpFate one)) | one <- tlProcesses trial, let Variant (RecipeName recipe) (RowKey key) = tpVariant one])
+  where
+    called :: Fate -> Text
+    called = \case
+        Appears _ -> "appears"
+        Leaves _ -> "leaves"
+        Changes _ _ -> "changes"
+        Stops _ _ -> "stops"
+
+beforeOf, afterOf :: Fate -> Maybe Computed
+beforeOf = \case
+    Appears _ -> Nothing
+    Leaves computed -> Just computed
+    Changes computed _ -> Just computed
+    Stops computed _ -> Just computed
+afterOf = \case
+    Appears computed -> Just computed
+    Leaves _ -> Nothing
+    Changes _ computed -> Just computed
+    Stops _ _ -> Nothing
+
+-- | The one score of a process, under the one method asked.
+scoreIn :: Computed -> Either Text Double
+scoreIn computed =
+    cpScores computed >>= \case
+        [one] -> tvScore <$> tsScore one
+        several -> Left (T.pack (show (length several)) <> " scores")
+
+byRef :: [((ProcessRef, Activity), Double)] -> [(ProcessRef, Double)]
+byRef = map (first fst)
+
+writing :: DatabaseManager -> M.Map FileName Text -> IO ()
+writing manager files = built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just files}
+
+trying :: DatabaseManager -> M.Map FileName Text -> IO Trial
+trying manager files = do
+    atomically (modifyTVar' (dmLoadedMethods manager) (M.insertWith (\_ held -> held) "counted" counted))
+    methods <- maybe [] mcMethods . M.lookup "counted" <$> readTVarIO (dmLoadedMethods manager)
+    tryModel manager (asked files){taMethods = methods} >>= \case
+        Right trial -> pure trial
+        Left (TooMany why) -> fail (T.unpack why)
+        Left (NothingToTry why) -> fail (T.unpack (refusalMessage why))
+
+asked :: M.Map FileName Text -> TrialAsked
+asked files = TrialAsked{taDatabase = "model", taFiles = M.map Just files, taCollection = CollectionName "counted", taMethods = mcMethods counted, taLimit = const Nothing}
+
+-- | One method that counts the methane too, under its name.
+inBothGases :: MethodCollection
+inBothGases = counted{mcMethods = [methodNamed 1 "Climate change" "kg CO2 eq" (n2o warming Nothing <> [(carbonDioxideIn "kg" 28){mcfFlowName = "Methane"}])]}
+
+-- | One method whose factor depends on where it is emitted.
+byPlace :: MethodCollection
+byPlace = MethodCollection [methodNamed 1 "Climate change" "kg CO2 eq" (concat [n2o value place | (value, place) <- [(1, Nothing), (3, Just "IN"), (7, Just "TR"), (31, Just "FR")]])] [] [] noFlowUnits noPackageFlows
+
+n2o :: Double -> Maybe Text -> [MethodCF]
+n2o value place = [(carbonDioxideIn "kg" value){mcfFlowRef = n2oId, mcfFlowName = "Dinitrogen monoxide", mcfConsumerLocation = place}]
+
+-- | Every file of the engine's folder, with what it holds.
+onDisk :: IO [(FilePath, BS.ByteString)]
+onDisk = do
+    root <- getEnv "VOLCA_DATA_DIR"
+    traverse (\file -> (,) file <$> BS.readFile file) . sort =<< listDirectoryRecursive root

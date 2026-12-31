@@ -618,13 +618,13 @@ planRecipesSpec = do
             db <- held
             tried <- trying (beside db) checked
             trRefusals tried `shouldBe` refusals (beside db) checked
-            (fmap rwMade (trWritten tried), trStopped tried) `shouldBe` (Just M.empty, M.empty)
+            (fmap rwMade (trWritten tried), M.keys (trStopped tried)) `shouldBe` (Just M.empty, [])
             M.keys (trHeldBack tried) `shouldBe` [ginningIn]
 
         it "stops a process already made that has no number any more, with the reason" $ do
             db <- held
             tried <- trying (beside db) (changed "chain.csv" "180,0,30" "180,,30" chainFiles)
-            trStopped tried `shouldBe` M.singleton ginningIn (Blocking "chain.csv, IN organic: lpg_ginning is empty" :| [])
+            fmap (\one -> (soVariant one, soWhy one)) (trStopped tried) `shouldBe` M.singleton (minted "ginning" "IN organic") (ginningIn, Blocking "chain.csv, IN organic: lpg_ginning is empty" :| [])
             fmap rwMade (trWritten tried) `shouldBe` Just (M.singleton ginningIn Nothing)
 
     describe "readRecipes" $ do

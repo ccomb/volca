@@ -21,11 +21,14 @@ module Database.RecipeWrite (
     RecipesReport (..),
     planRecipes,
     Tried (..),
+    Stopped (..),
     tryRecipes,
+    boughtByHand,
     readRecipes,
 ) where
 
 import Control.Applicative ((<|>))
+import Control.Monad (mfilter)
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (toList)
@@ -45,7 +48,7 @@ import qualified Data.Vector as V
 import Data.Indexing (groupInOrder)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.Author
-import Database.Block (askedFor, heldRows, listed, listedWith, processName, productKey, rowActivity, rowsOf, vocabularyOf, writtenOf)
+import Database.Block (Row, askedFor, heldRows, listed, listedWith, processName, productKey, rowActivity, rowsOf, vocabularyOf, writtenOf)
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), changesFrom, identityWords, withAdopted, withChanges)
@@ -240,8 +243,14 @@ data Tried = Tried
     -- ^ The change, with the processes that a check alone holds back.
     , trHeldBack :: !(Map Variant (NonEmpty Blocking))
     -- ^ Those processes, and those that wait for them.
-    , trStopped :: !(Map Variant (NonEmpty Blocking))
+    , trStopped :: !(Map ProcessRef Stopped)
     -- ^ The processes made today that could not be made any more.
+    }
+
+-- | The variant that makes a process today, as the files sent name it, and what stops it.
+data Stopped = Stopped
+    { soVariant :: !Variant
+    , soWhy :: !(NonEmpty Blocking)
     }
 
 {- | What a write of these files would do, computed as far as it can be. Refused
@@ -259,7 +268,7 @@ tryRecipes given sent = toEither (sentTo given sent tried)
                 , trReport = plReport (wePlan strict)
                 , trWritten = plWritten (wePlan lifted)
                 , trHeldBack = M.difference (weBlocked strict) (weBlocked lifted)
-                , trStopped = M.restrictKeys (weBlocked lifted) (weUndone lifted)
+                , trStopped = M.fromList [(ref, Stopped variant why) | (variant, (ref, why)) <- M.toAscList (M.intersectionWith (,) (weUndone lifted) (weBlocked lifted))]
                 }
       where
         strict, lifted :: Weighed
@@ -288,8 +297,8 @@ data Weighed = Weighed
     , weConfused :: ![Text]
     -- ^ Those of them that leave nothing to compute: several processes under one identifier.
     , weBlocked :: !(Map Variant (NonEmpty Blocking))
-    , weUndone :: !(Set Variant)
-    -- ^ The blocked ones that are made today.
+    , weUndone :: !(Map Variant ProcessRef)
+    -- ^ The blocked ones that are made today, with what each makes.
     , wePlan :: !RecipePlan
     }
 
@@ -323,7 +332,7 @@ weighing given filled failed =
         { weRefusals = judge book <> map takenTwice (gnTwice generated) <> confused <> undone <> stillBought
         , weConfused = confused
         , weBlocked = unmade
-        , weUndone = M.keysSet (M.filterWithKey (\variant _ -> already variant) unmade)
+        , weUndone = M.mapMaybeWithKey (\variant _ -> madeToday variant) unmade
         , wePlan =
             RecipePlan
                 { plWritten = if M.null filesChanged && M.null madeChanged then Nothing else Just RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeChanged}
@@ -367,11 +376,14 @@ weighing given filled failed =
     called = S.fromList [naRef one | Right one <- M.elems named]
 
     -- A recipe may have changed its file: a process is the same by its identifier. A variant whose name cannot be written any more has none.
+    madeToday :: Variant -> Maybe ProcessRef
+    madeToday variant = case M.lookup variant named of
+        Just (Right one) -> mfilter (`S.member` madeBefore) (Just (naRef one))
+        Just (Left _) -> M.lookup variant keptVariants
+        Nothing -> Nothing
+
     already :: Variant -> Bool
-    already variant = case M.lookup variant named of
-        Just (Right one) -> naRef one `S.member` madeBefore
-        Just (Left _) -> variant `M.member` keptVariants
-        Nothing -> False
+    already = isJust . madeToday
 
     removed :: Map Variant ProcessRef
     removed = M.filterWithKey (\variant ref -> ref `S.notMember` called && not (already variant)) keptVariants
@@ -438,22 +450,23 @@ weighing given filled failed =
 
     stillBought :: [Text]
     stillBought =
-        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (toList buyers))
+        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (map (processName . rowActivity) (toList buyers)))
         | (variant, ref) <- M.toAscList removed
-        , Just buyers <- [M.lookup ref boughtByHand]
+        , Just buyers <- [M.lookup ref (boughtByHand db (S.fromList (M.elems removed)))]
         ]
 
-    boughtByHand :: Map ProcessRef (NonEmpty Text)
-    boughtByHand =
-        groupInOrder
-            [ (ref, processName (rowActivity row))
-            | not (M.null removed)
-            , row <- rowsOf (writtenOf db)
-            , line <- nonPlainExchanges (rowActivity row)
-            , Just supplier <- [exchangeActivityLinkId line]
-            , let ref = ProcessRef supplier (exchangeFlowId line)
-            , ref `S.member` S.fromList (M.elems removed)
-            ]
+-- | The processes written by hand that buy directly from these.
+boughtByHand :: Database -> Set ProcessRef -> Map ProcessRef (NonEmpty Row)
+boughtByHand db sellers =
+    groupInOrder
+        [ (ref, row)
+        | not (S.null sellers)
+        , row <- rowsOf (writtenOf db)
+        , line <- nonPlainExchanges (rowActivity row)
+        , Just supplier <- [exchangeActivityLinkId line]
+        , let ref = ProcessRef supplier (exchangeFlowId line)
+        , ref `S.member` sellers
+        ]
 
 takenTwice :: Twice -> Text
 takenTwice one = saidAt recipe ("exception " <> row <> ", " <> new) ("the line " <> held <> " already takes what it adds: correct that line")

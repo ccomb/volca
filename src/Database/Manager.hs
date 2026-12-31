@@ -47,6 +47,7 @@ module Database.Manager (
     clearMethodMappingCacheForDb,
     getGapIndex,
     dependencyNames,
+    dependentsClosure,
     clearMethodCachesFor,
 
     -- * Load/Unload
@@ -56,6 +57,7 @@ module Database.Manager (
     memoryUse,
     relinkDatabase,
     linkedAgain,
+    asideFor,
     RelinkOutcome (..),
     relinkSummary,
     withRuntime,
@@ -2233,6 +2235,87 @@ newManager ManagerSeed{..} = do
   where
     byName :: [RefDataConfig] -> IO (TVar (Map Text RefDataConfig))
     byName rds = newTVarIO (M.fromList [(rdName rd, rd) | rd <- rds])
+
+{- | A manager that holds this database under the name of a loaded one, to
+compute with it before it is published, if it ever is. The databases, their
+indexes and what is computed from them are its own, so the engine reads and
+keeps nothing of the one tried. The rest is shared: the configurations, the
+method collections, the reference data, the locks and the slots.
+
+Every field is named, so that a new one is said to be one or the other.
+-}
+asideFor :: DatabaseManager -> Text -> LoadedDatabase -> IO DatabaseManager
+asideFor manager dbName tried = do
+    aside <- atomically $ do
+        loadedDbs <- copied dmLoadedDbs
+        indexedDbs <- copied dmIndexedDbs
+        methodMappings <- copied dmMethodMappingCache
+        methodTables <- ownTables (dmMethodTablesCache manager)
+        vocabularies <- copied dmMethodVocabularyCache
+        mappingsInflight <- newTVar M.empty
+        methodSetTables <- ownTables (dmMethodSetTablesCache manager)
+        methodIndexes <- copied dmMethodIndexCache
+        flowMetadata <- copied dmMergedFlowMetadataCache
+        synonyms <- copied dmMergedSynonymCache
+        unitConfig <- copied dmMergedUnitConfigCache
+        flowClosures <- copied dmFlowClosureCache
+        gapIndexes <- copied dmGapIndexCache
+        gapIndexesAtValues <- copied dmGapIndexAtValues
+        pure
+            DatabaseManager
+                { dmLoadedDbs = loadedDbs
+                , dmStagedDbs = dmStagedDbs manager
+                , dmStagingDbs = dmStagingDbs manager
+                , dmIndexedDbs = indexedDbs
+                , dmAvailableDbs = dmAvailableDbs manager
+                , dmAvailableMethods = dmAvailableMethods manager
+                , dmLoadedMethods = dmLoadedMethods manager
+                , dmAvailableFlowSyns = dmAvailableFlowSyns manager
+                , dmLoadedFlowSyns = dmLoadedFlowSyns manager
+                , dmAvailableCompMaps = dmAvailableCompMaps manager
+                , dmLoadedCompMaps = dmLoadedCompMaps manager
+                , dmAvailableUnitDefs = dmAvailableUnitDefs manager
+                , dmLoadedUnitDefs = dmLoadedUnitDefs manager
+                , dmAvailableEnergyDensities = dmAvailableEnergyDensities manager
+                , dmLoadedEnergyDensities = dmLoadedEnergyDensities manager
+                , dmCachePolicy = dmCachePolicy manager
+                , dmFlowLists = dmFlowLists manager
+                , dmSoftware = dmSoftware manager
+                , dmGeographies = dmGeographies manager
+                , dmLocationHierarchy = dmLocationHierarchy manager
+                , dmMethodMappingCache = methodMappings
+                , dmMethodTablesCache = methodTables
+                , dmMethodVocabularyCache = vocabularies
+                , dmMethodMappingInflight = mappingsInflight
+                , dmMethodSetTablesCache = methodSetTables
+                , dmMethodIndexCache = methodIndexes
+                , dmMemoryUse = dmMemoryUse manager
+                , dmChemSynonyms = dmChemSynonyms manager
+                , dmSubstanceEdges = dmSubstanceEdges manager
+                , dmCasBindings = dmCasBindings manager
+                , dmMergedFlowMetadataCache = flowMetadata
+                , dmMergedSynonymCache = synonyms
+                , dmMergedUnitConfigCache = unitConfig
+                , dmFlowClosureCache = flowClosures
+                , dmGapIndexCache = gapIndexes
+                , dmGapIndexAtValues = gapIndexesAtValues
+                , dmScoringSlots = dmScoringSlots manager
+                , dmFactorisationLock = dmFactorisationLock manager
+                , dmMethodEditLock = dmMethodEditLock manager
+                , dmDependencyLock = dmDependencyLock manager
+                , dmScenarioLock = dmScenarioLock manager
+                , dmAcceptedTerms = dmAcceptedTerms manager
+                }
+    atomically (publishLoaded aside dbName tried)
+    clearMethodMappingCacheForDb aside dbName
+    pure aside
+  where
+    copied :: (DatabaseManager -> TVar a) -> STM (TVar a)
+    copied field = newTVar =<< readTVar (field manager)
+
+    -- What is being built is awaited by those who asked the engine for it, and by nobody here.
+    ownTables :: VersionedCache k a -> STM (VersionedCache k a)
+    ownTables cache = VersionedCache <$> (newTVar =<< readTVar (vcBuilt cache)) <*> newTVar M.empty
 
 {- | Load the active reference data into the manager. Flow synonyms go through
 their own binary cache, which is what keeps 161K pairs under a second instead

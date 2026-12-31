@@ -105,6 +105,7 @@ library
                      , Database.Recipe
                      , Database.RecipeFile
                      , Database.RecipeWrite
+                     , RecipeTrial
                      , Database.MatrixBuild
                      , Database.Patch
                      , Database.Quality
@@ -498,6 +499,7 @@ test-suite lca-tests
                      , RecipeHttpSpec
                      , RecipeScoresSpec
                      , RecipeWriteSpec
+                     , RecipeTrialSpec
                      , RecipeJournalSpec
                      , RecordedSupplierSpec
                      , ReadBackFixture
