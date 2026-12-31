@@ -19,10 +19,10 @@ import Data.JournalFile (noOrigin)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author
 import Database.Block (heldRows, productKey)
-import Database.Edit (RecipesSent (..), createDatabase, refusalMessage, writeRecipes)
+import Database.Edit (RecipesSent (..), WriteVerb (..), createDatabase, refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (nothingStated)
 import Database.Line (Quantity (..), productLine)
-import Database.Manager (DatabaseManager, LoadedDatabase (..), getDatabase)
+import Database.Manager (DatabaseManager, LoadedDatabase (..), getDatabase, unloadDatabase)
 import Database.RecipeFile (DatabaseName (..), FileName (..))
 import Database.RecipeFrom
 import Database.RecipeSaid (textSent)
@@ -198,6 +198,9 @@ roundTripSpec = describe "the processes once taken over" $ do
             writes manager sentFiles
             let farm = minted "farm" "IN organic"
             handWritten manager [boiler "gas" "IN" [input farm 1], boiler "oil" "IN" [input farm 2]]
+            texts <- proposedTexts manager [boilerRef "gas" "IN", boilerRef "oil" "IN"]
+            -- Named by its variant, for it to be bought still when the model makes it otherwise.
+            M.lookup "suppliers.csv" texts `shouldSatisfy` maybe False ("boiler_seed_cotton,,,,,,,farm,IN organic\n" `T.isSuffixOf`)
             unmoved manager [boilerRef "gas" "IN", boilerRef "oil" "IN"]
 
     it "are as they were, with one emission filed in two places" $
@@ -214,8 +217,8 @@ roundTripSpec = describe "the processes once taken over" $ do
             M.lookup "boiler.toml" texts `shouldSatisfy` maybe False ("[[wastes]]" `T.isInfixOf`)
             unmoved manager [boilerRef "gas" "IN", boilerRef "oil" "IN"]
 
-    it "are as they were when their names share nothing, or hold a brace" $
-        forM_ [("Forge", "Kiln"), ("oven {old}", "oven {new}"), ("dryer }", "dryer")] $ \(one, other) ->
+    it "are as they were when their names share nothing, hold a brace, or part at a blank" $
+        forM_ [("dryer -gas", "dryer - oil"), ("dryer Gas", "dryer gas"), ("Forge", "Kiln"), ("oven {old}", "oven {new}"), ("dryer }", "dryer")] $ \(one, other) ->
             withEmptyModel $ \manager -> do
                 let called name amount = (boiler "" "IN" [input heatRef amount]){aaName = name}
                     refs = [ProcessRef (authoredActivityUUID name "IN") (authoredProductUUID "steam" "kg") | name <- [one, other]]
@@ -237,13 +240,28 @@ roundTripSpec = describe "the processes once taken over" $ do
             copied <- ldDatabase <$> loadedAs manager "copy"
             forM_ ids $ \ref -> boughtBy ref copied `shouldBeNear` boughtBy ref source
 
+    it "are the same in the database that theirs buys from, which holds their supplier itself" $
+        withEmptyModel $ \manager -> do
+            writes manager sentFiles
+            void (built =<< createDatabase manager "copy" ["background", "model"])
+            let farm = minted "farm" "IN organic"
+            _ <- built . first refusalMessage =<< writeActivities manager "copy" noOrigin nothingStated CreateActivities [boiler "gas" "IN" [input farm 1]]
+            source <- ldDatabase <$> loadedAs manager "copy"
+            holding <- heldModel manager
+            proposal <- told' (proposed Origin{orHolding = (DatabaseName "model", holding), orSource = Just (DatabaseName "copy", source), orUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
+            void (built =<< unloadDatabase manager "copy")
+            void (sending manager (accepting proposal))
+            after <- heldModel manager
+            boughtBy (boilerRef "gas" "IN") after `shouldBe` [(Just (prActivity farm), 1)]
+
 lossSpec :: Spec
 lossSpec = describe "what a model does not state" $ do
     it "is none of the descriptions, the classifications and the comments" $
         withEmptyModel $ \manager -> do
             let noted text amount = line AuthoredTechInput{atiProvider = processRefText heatRef, atiAmount = amount, atiUnit = Nothing, atiComment = Just text, atiSpread = Nothing}
+                shared = line AuthoredTechInput{atiProvider = processRefText ureaRef, atiAmount = 1, atiUnit = Nothing, atiComment = Just "The same everywhere", atiSpread = Nothing}
                 documented kind name value = either (error . T.unpack) id (readEntry (EntryText kind name (Just value)))
-                saying fuel place page = (boiler fuel place [noted page 3]){aaDescription = ["Measured {twice}.", "In " <> place], aaEntries = [documented Classification "sector" "energy", documented Documentation "Technology" ("Burns " <> fuel)]}
+                saying fuel place page = (boiler fuel place [noted page 3, shared]){aaDescription = ["Measured {twice}.", "In " <> place], aaEntries = [documented Classification "sector" "energy", documented Documentation "Technology" ("Burns " <> fuel)]}
                 refs = [boilerRef "gas" "IN", boilerRef "oil" "TR"]
             handWritten manager [saying "gas" "IN" "Survey, page 1", saying "oil" "TR" "Survey, page 2"]
             proposal <- proposing manager refs
