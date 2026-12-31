@@ -1616,8 +1616,8 @@ One entry for each line of the recipe, in its order. ``formula`` is
 ``None`` where the recipe writes a number. ``cells`` holds every cell
 read, with its ``sources``. ``exception`` says why this process
 departs from its recipe. ``reaches`` is the supplier or the flow, with
-the amount the process counts; a line that gives nothing has ``None``
-there, and ``notCounted`` says why. Two lines that reach the same are
+the amount the process counts, zero included; a line that is not counted
+has ``None`` there, and ``notCounted`` says why. Two lines that reach the same are
 one exchange of the process, whose amount is their sum.
 
 A process that no model computes is refused. Needs wire revision 170.

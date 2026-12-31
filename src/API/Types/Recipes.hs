@@ -238,9 +238,9 @@ data RecipeLineAPI = RecipeLineAPI
     , liaException :: Maybe LineExceptionAPI
     -- ^ The exception that makes this line what it is for this process
     , liaReaches :: Maybe LineReachesAPI
-    -- ^ Null when the line gives nothing to the process
+    -- ^ What the line reaches, though its amount be zero; null when it is not counted
     , liaNotCounted :: Maybe Text
-    -- ^ Why it gives nothing
+    -- ^ Why it is not counted
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipeLineAPI)
@@ -271,7 +271,7 @@ data LineReachesAPI = LineReachesAPI
     , lraName :: Text
     -- ^ The row of @suppliers.csv@ or of @flows.csv@, or the recipe that makes the supplier
     , lraProcessId :: Maybe Text
-    -- ^ The supplier; null for an emission or a resource
+    -- ^ The supplier; null for an emission or a resource, and where a line of amount zero reaches a variant that no process is made of
     , lraDatabase :: Maybe Text
     -- ^ The database that holds the supplier; null for the one that holds the model
     , lraFlowId :: Maybe UUID
