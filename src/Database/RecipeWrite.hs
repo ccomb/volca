@@ -367,7 +367,7 @@ data Weighed = Weighed
     , wePlan :: !RecipePlan
     }
 
--- | The model once these files are sent, every reason at once when they do not even say what it is.
+-- | The model once these files are sent. Files that cannot be told are refused first, all of them at once, then all that is wrong in what they say.
 sentTo :: WriteContext -> RecipesAsked -> (Moving -> Filled -> Checked a) -> Checked a
 sentTo given asked next = (refusing absent () *> ((,) <$> texts <*> movingIn (wcDatabase given) asked)) `andThen` \(changes, moving) -> either Failure (next moving) (understood given moving (withChanges changes files))
   where

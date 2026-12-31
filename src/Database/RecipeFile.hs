@@ -99,6 +99,7 @@ module Database.RecipeFile (
     CellReason,
     cellReason,
     cellReasonText,
+    rowColumn,
 ) where
 
 import Control.Applicative ((<|>))

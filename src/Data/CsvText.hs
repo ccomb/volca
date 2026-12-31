@@ -223,17 +223,14 @@ gridSaying key asked text = do
         (above, held) = withBlanks (ctRows before)
 
         places :: [Maybe Int]
-        places = paired [\column (_, name) -> column == name] (grColumns wanted) (zip [0 ..] (csvHeader before)) <&> fmap fst
+        places = paired snd [Just] (grColumns wanted) (zip [0 ..] (csvHeader before)) <&> fmap fst
 
         rows :: [Maybe (Row, [Row])]
-        rows = paired [\row one -> row == saidBy one, sameKey, \_ _ -> True] (grRows wanted) held
+        rows = paired saidBy [Just, fmap pure . keyIn, const (Just [])] (grRows wanted) held
 
         -- What a row says under the columns asked for.
         saidBy :: (Row, [Row]) -> [Text]
         saidBy (row, _) = map (maybe "" (T.strip . ceValue) . cellAt row) places
-
-        sameKey :: [Text] -> (Row, [Row]) -> Bool
-        sameKey row one = isJust (keyIn row) && keyIn row == keyIn (saidBy one)
 
         rowOf :: [Text] -> Maybe (Row, [Row]) -> [Row]
         rowOf row = \case

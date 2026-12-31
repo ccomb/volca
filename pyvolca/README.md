@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 170** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.15.0** speaks wire formats **113 to 170** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2670,7 +2670,8 @@ file and row.
 A file can also be given as all that it is to say (wire revision 170):
 ``{"columns": [...], "rows": [[...]]}`` for a table, its cells as
 text, and the keys and values of a recipe. What says the same keeps
-its writing and its comments::
+its writing and its comments. One that cannot be written, such as a
+row shorter than its columns, is refused before the others are read::
 
     client.write_recipes({"bakery.csv": {"columns": ["bakery", "power"], "rows": [["north", "900"]]}})
 

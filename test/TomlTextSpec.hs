@@ -144,6 +144,13 @@ spec = do
         it "takes a block out with the comment above it, and no other" $
             saying (on "inputs" (entries (drop 1))) farm
                 `shouldReturnText` replaced "# measured in 2024\n[[inputs]]\nline     = \"compost\"\nsupplier = \"common.compost\"\namount   = 1.0   # per kg\nunit     = \"kg\"\n\n" "" farm
+        it "takes an entry out with the comment above it, and no other" $ do
+            saying (on "computed" (const (object ["loss" .= (0.1 :: Double)]))) farm `shouldReturnText` replaced "# what a hectare gives\nyield = \"mass / area\"\n" "" farm
+            saying (KM.delete "b") "# the file\n\n# of a\na = 1\n# of b\nb = 2\n# the end\n" `shouldReturnText` "# the file\n\n# of a\na = 1\n# the end\n"
+        it "ends the line of an entry it adds last" $ do
+            saying (KM.insert "b" (Number 2)) "a = 1\n" `shouldReturnText` "a = 1\nb = 2\n"
+            saying (KM.insert "a" (Number 1)) "" `shouldReturnText` "a = 1\n"
+            saying (on "inputs" (inBlock 0 (KM.insert "unit" (String "kg")))) "[[inputs]]\r\namount = 1\r\n" `shouldReturnText` "[[inputs]]\r\namount = 1\r\nunit = \"kg\"\r\n"
         it "puts a new block after the last of its kind" $
             saying (on "inputs" (entries (<> [object ["unit" .= ("kWh" :: Text), "amount" .= (0.00045 :: Double), "line" .= ("power" :: Text)]]))) farm
                 `shouldReturnText` replaced "amount   = \"urea / yield\"\nunit     = \"kg\"\n" "amount   = \"urea / yield\"\nunit     = \"kg\"\n\n[[inputs]]\nline = \"power\"\namount = 0.00045\nunit = \"kWh\"\n" farm

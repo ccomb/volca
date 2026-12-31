@@ -92,17 +92,28 @@ tomlSaying :: Layout -> Object -> Text -> Either Text Text
 tomlSaying layout asked text = do
     said <- saidByToml text
     wanted <- traverse sayable asked
-    let result = mark <> shown (foldl' (settle layout) (documentOf bare) (differences layout said wanted))
-    if said == wanted
-        then Right text
-        else if saidByToml result == Right wanted then Right result else Left "it is written in a way that cannot be changed here: change its text"
+    let result = mark <> shown (foldl' (settle writing) (documentOf bare) (differences layout said wanted))
+        told
+            | said == wanted = Right text
+            | saidByToml result == Right wanted = Right result
+            | otherwise = Left "it is written in a way that cannot be changed here: change its text"
+    told
   where
+    writing :: Writing
+    writing = Writing{wtLayout = layout, wtLineEnd = lineEndOf bare}
+
     bare, mark :: Text
     bare = withoutMark text
     mark = T.take (T.length text - T.length bare) text
 
     shown :: Document -> Text
-    shown = T.concat . parted (lineEndOf bare) . documentTexts
+    shown = T.concat . parted (wtLineEnd writing) . documentTexts
+
+-- | How what is new in a text is written.
+data Writing = Writing
+    { wtLayout :: !Layout
+    , wtLineEnd :: !Text
+    }
 
 -- | Every text but the last one ends its line.
 parted :: Text -> [Text] -> [Text]
@@ -146,7 +157,6 @@ data Way = OneTable | OneOfList
 data Document = Document
     { dcRoot :: ![Statement]
     , dcPieces :: ![Piece]
-    , dcLineEnd :: !Text
     }
 
 data Piece
@@ -177,10 +187,12 @@ documentTexts document = map stText (dcRoot document <> concatMap pieceStatement
         Held block -> bkLead block <> (bkHeader block : bkBody block)
 
 documentOf :: Text -> Document
-documentOf text = Document{dcRoot = root, dcPieces = [Loose loose | not (null loose)] <> piecesOf lead rest, dcLineEnd = lineEndOf text}
+documentOf text = Document{dcRoot = dlOwn root, dcPieces = [Loose (dlLoose root) | not (null (dlLoose root))] <> piecesOf (dlLead root) rest}
   where
     (before, rest) = break (isHeader . stKind) (statementsOf text)
-    (root, loose, lead) = dealt (null rest) before
+
+    root :: Dealt
+    root = dealt (nextOf rest) before
 
     isHeader :: Kind -> Bool
     isHeader = \case
@@ -194,9 +206,9 @@ documentOf text = Document{dcRoot = root, dcPieces = [Loose loose | not (null lo
         [] -> []
         header : after ->
             let (body, next) = break (isHeader . stKind) after
-                (own, apart, below) = dealt (null next) body
+                after' = dealt (nextOf next) body
              in case stKind header of
-                    Header way (key :| under) -> joined Block{bkWay = way, bkKey = key, bkLead = above, bkHeader = header, bkBody = own, bkForm = if null under then Flat else Nested} apart (piecesOf below next)
+                    Header way (key :| under) -> joined Block{bkWay = way, bkKey = key, bkLead = above, bkHeader = header, bkBody = dlOwn after', bkForm = if null under then Flat else Nested} (dlLoose after') (piecesOf (dlLead after') next)
                     Entry _ _ -> Loose (above <> (header : body)) : piecesOf [] next
                     Aside -> Loose (above <> (header : body)) : piecesOf [] next
 
@@ -208,21 +220,35 @@ documentOf text = Document{dcRoot = root, dcPieces = [Loose loose | not (null lo
                 Held block{bkBody = bkBody block <> apart <> bkLead more <> (bkHeader more : bkBody more), bkForm = Nested} : rest'
         pieces -> Held block : [Loose apart | not (null apart)] <> pieces
 
-{- | What follows a header, up to the next one: what belongs to its block, what
-belongs to none, and the comment right above the next header.
--}
-dealt :: Bool -> [Statement] -> ([Statement], [Statement], [Statement])
-dealt isLast statements = (reverse entries <> comment, loose, reverse lead)
+-- | What follows a header, up to the next one.
+data Dealt = Dealt
+    { dlOwn :: ![Statement]
+    -- ^ What belongs to its block.
+    , dlLoose :: ![Statement]
+    -- ^ What belongs to none.
+    , dlLead :: ![Statement]
+    -- ^ The comment right above the next header.
+    }
+
+data Next = NextHeader | EndOfText
+
+nextOf :: [Statement] -> Next
+nextOf rest = if null rest then EndOfText else NextHeader
+
+dealt :: Next -> [Statement] -> Dealt
+dealt next statements = Dealt{dlOwn = reverse entries <> comment, dlLoose = loose, dlLead = reverse lead}
   where
     (asides, entries) = span (isAside . stKind) (reverse statements)
-    (lead, others) = if isLast then ([], asides) else break isBlank asides
+    (lead, others) = case next of
+        NextHeader -> break isBlank asides
+        EndOfText -> ([], asides)
     (comment, loose) = break isBlank (reverse others)
 
-    isAside :: Kind -> Bool
-    isAside = \case
-        Aside -> True
-        Header _ _ -> False
-        Entry _ _ -> False
+isAside :: Kind -> Bool
+isAside = \case
+    Aside -> True
+    Header _ _ -> False
+    Entry _ _ -> False
 
 isBlank :: Statement -> Bool
 isBlank = T.all isSpace . stText
@@ -286,17 +312,14 @@ pathIn table = case M.toList table of
 -- What is written again
 -- ---------------------------------------------------------------------------
 
-settle :: Layout -> Document -> (Text, Maybe Value) -> Document
-settle layout document (key, wanted) = case (wanted, inRoot, blocks) of
-    (Just (Object fields), [], [block]) | bkWay block == OneTable -> placed [again layout end fields block]
+settle :: Writing -> Document -> (Text, Maybe Value) -> Document
+settle writing document (key, wanted) = case (wanted, inRoot, blocks) of
+    (Just (Object fields), [], [block]) | bkWay block == OneTable -> placed [again writing fields block]
     (Just value, [], _ : _) | Just items <- tablesIn value, all ((== OneOfList) . bkWay) blocks -> placed (listed items)
     (Just value, _ : _, []) | isNothing (tablesIn value) || length inRoot == 1 -> rooted (Just value)
     (Just value, _, _) -> added value
     (Nothing, _, _) -> cleared
   where
-    end :: Text
-    end = dcLineEnd document
-
     inRoot :: [Statement]
     inRoot = filter (writes key) (dcRoot document)
 
@@ -304,26 +327,25 @@ settle layout document (key, wanted) = case (wanted, inRoot, blocks) of
     blocks = [block | Held block <- dcPieces document, bkKey block == key]
 
     placed :: [Block] -> Document
-    placed new = document{dcPieces = inPlaces end key new (length blocks) (dcPieces document)}
+    placed new = document{dcPieces = inPlaces writing key new (dcPieces document)}
 
     listed :: [Object] -> [Block]
-    listed items = zipWith (\item -> maybe (newBlock layout end OneOfList key item) (again layout end item)) items (matched layout items blocks)
+    listed items = zipWith (\item -> maybe (newBlock writing OneOfList key item) (again writing item)) items (matched (wtLayout writing) items blocks)
 
     rooted :: Maybe Value -> Document
-    rooted value = document{dcRoot = withEntry layout key value (dcRoot document)}
+    rooted value = document{dcRoot = withEntry writing key value (dcRoot document)}
 
     cleared :: Document
-    cleared = (rooted Nothing){dcPieces = inPlaces end key [] (length blocks) (dcPieces document)}
+    cleared = (rooted Nothing){dcPieces = inPlaces writing key [] (dcPieces document)}
 
     added :: Value -> Document
-    added value = case value of
-        Object fields -> atEnd [newBlock layout end OneTable key fields]
-        _other -> case tablesIn value of
-            Just items -> atEnd (map (newBlock layout end OneOfList key) items)
-            Nothing -> cleared{dcRoot = withEntry layout key (Just value) (dcRoot cleared)}
+    added value = case (value, tablesIn value) of
+        (Object fields, _) -> atEnd [newBlock writing OneTable key fields]
+        (_, Just items) -> atEnd (map (newBlock writing OneOfList key) items)
+        (_, Nothing) -> cleared{dcRoot = withEntry writing key (Just value) (dcRoot cleared)}
 
     atEnd :: [Block] -> Document
-    atEnd new = cleared{dcPieces = dcPieces cleared <> (if null (dcRoot cleared) && null (dcPieces cleared) then drop 1 else id) (concatMap (apartFrom end) new)}
+    atEnd new = cleared{dcPieces = dcPieces cleared <> (if null (dcRoot cleared) && null (dcPieces cleared) then drop 1 else id) (concatMap (apartFrom writing) new)}
 
 -- | The tables of a list that holds some, and nothing else.
 tablesIn :: Value -> Maybe [Object]
@@ -331,19 +353,19 @@ tablesIn = \case
     Array values | not (V.null values) -> traverse (\case Object fields -> Just fields; _other -> Nothing) (V.toList values)
     _other -> Nothing
 
-apartFrom :: Text -> Block -> [Piece]
-apartFrom end block = [Loose [Statement end Aside], Held block]
+apartFrom :: Writing -> Block -> [Piece]
+apartFrom writing block = [Loose [Statement (wtLineEnd writing) Aside], Held block]
 
 -- | The blocks of a key where the old ones stood, the last place taking all that is left.
-inPlaces :: Text -> Text -> [Block] -> Int -> [Piece] -> [Piece]
-inPlaces end key = go
+inPlaces :: Writing -> Text -> [Block] -> [Piece] -> [Piece]
+inPlaces writing key blocks pieces = go blocks (length [() | Held block <- pieces, bkKey block == key]) pieces
   where
     go :: [Block] -> Int -> [Piece] -> [Piece]
     go new left = \case
         Held block : rest | bkKey block == key -> case new of
             [] -> go [] (left - 1) (withoutBlanks rest)
             one : more
-                | left == 1 -> Held one : concatMap (apartFrom end) more <> go [] 0 rest
+                | left == 1 -> Held one : concatMap (apartFrom writing) more <> go [] 0 rest
                 | otherwise -> Held one : go more (left - 1) rest
         piece : rest -> piece : go new left rest
         [] -> []
@@ -351,21 +373,18 @@ inPlaces end key = go
     withoutBlanks :: [Piece] -> [Piece]
     withoutBlanks = \case
         Loose asides : rest -> Loose (dropWhile isBlank asides) : rest
-        pieces -> pieces
+        others -> others
 
 {- | The block each of these tables was, when it was one: the one that says the
 same, else the one of the same name, else the one that differs by its name only.
 -}
 matched :: Layout -> [Object] -> [Block] -> [Maybe Block]
-matched layout items blocks = map (fmap fst) (paired [says (==), says sameName, says sameButName] items [(block, one) | block <- blocks, Just one <- [blockSays block]])
+matched layout items blocks = map (fmap fst) (paired snd [Just, held . fst . named, held . snd . named] items [(block, one) | block <- blocks, Just one <- [blockSays block]])
   where
-    says :: (Object -> Object -> Bool) -> Object -> (Block, Object) -> Bool
-    says alike item = alike item . snd
+    held :: Object -> Maybe Object
+    held fields = if KM.null fields then Nothing else Just fields
 
-    sameName, sameButName :: Object -> Object -> Bool
-    sameName a b = not (KM.null (fst (named a))) && fst (named a) == fst (named b)
-    sameButName a b = not (KM.null (snd (named a))) && snd (named a) == snd (named b)
-
+    -- Its name, and all but its name.
     named :: Object -> (Object, Object)
     named fields = (KM.filterWithKey (\key _ -> isName key) fields, KM.filterWithKey (\key _ -> not (isName key)) fields)
 
@@ -383,21 +402,21 @@ blockSays block = do
         _other -> Nothing
 
 -- | A block made to say this: as it is if it does, entry by entry if it can be.
-again :: Layout -> Text -> Object -> Block -> Block
-again layout end fields block = case blockSays block of
+again :: Writing -> Object -> Block -> Block
+again writing fields block = case blockSays block of
     Just says
         | says == fields -> block
-        | bkForm block == Flat -> block{bkBody = foldl' (\body (key, value) -> withEntry layout key value body) (bkBody block) (differences layout says fields)}
-    _other -> (newBlock layout end (bkWay block) (bkKey block) fields){bkLead = bkLead block}
+        | bkForm block == Flat -> block{bkBody = foldl' (\body (key, value) -> withEntry writing key value body) (bkBody block) (differences (wtLayout writing) says fields)}
+    _other -> (newBlock writing (bkWay block) (bkKey block) fields){bkLead = bkLead block}
 
-newBlock :: Layout -> Text -> Way -> Text -> Object -> Block
-newBlock layout end way key fields =
+newBlock :: Writing -> Way -> Text -> Object -> Block
+newBlock writing way key fields =
     Block
         { bkWay = way
         , bkKey = key
         , bkLead = []
-        , bkHeader = Statement (header <> end) (Header way (NE.singleton key))
-        , bkBody = [newEntry layout end (K.toText name) value | name <- inOrder layout (KM.keys fields), Just value <- [KM.lookup name fields]]
+        , bkHeader = Statement (header <> wtLineEnd writing) (Header way (NE.singleton key))
+        , bkBody = [newEntry writing (K.toText name) value | name <- inOrder (wtLayout writing) (KM.keys fields), Just value <- [KM.lookup name fields]]
         , bkForm = Flat
         }
   where
@@ -406,8 +425,8 @@ newBlock layout end way key fields =
         OneTable -> "[" <> keyText key <> "]"
         OneOfList -> "[[" <> keyText key <> "]]"
 
-newEntry :: Layout -> Text -> Text -> Value -> Statement
-newEntry layout end key value = Statement (before <> valueText layout value <> end) (Entry (NE.singleton key) before)
+newEntry :: Writing -> Text -> Value -> Statement
+newEntry writing key value = Statement (before <> valueText (wtLayout writing) value <> wtLineEnd writing) (Entry (NE.singleton key) before)
   where
     before :: Text
     before = keyText key <> " = "
@@ -418,23 +437,31 @@ writes key statement = case stKind statement of
     Header _ _ -> False
     Aside -> False
 
--- | The entries with this key made to say this, or taken out. A new one goes after the last.
-withEntry :: Layout -> Text -> Maybe Value -> [Statement] -> [Statement]
-withEntry layout key wanted statements = case (wanted, partition (writes key) statements) of
-    (Nothing, (_, others)) -> others
+-- | The entries with this key made to say this, or taken out with the comment right above them. A new one goes after the last.
+withEntry :: Writing -> Text -> Maybe Value -> [Statement] -> [Statement]
+withEntry writing key wanted statements = case (wanted, partition (writes key) statements) of
+    (Nothing, _) -> without statements
     (Just value, ([Statement{stKind = Entry (_ :| []) _}], _)) -> map (\one -> if writes key one then revalued value one else one) statements
     (Just value, (_, others)) -> afterLast value others
   where
+    without :: [Statement] -> [Statement]
+    without all' = case span isComment all' of
+        (comment, one : rest) -> [kept | not (writes key one), kept <- comment <> [one]] <> without rest
+        (comment, []) -> comment
+
+    isComment :: Statement -> Bool
+    isComment statement = isAside (stKind statement) && not (isBlank statement)
+
     revalued :: Value -> Statement -> Statement
     revalued value statement = case stKind statement of
-        Entry _ before -> statement{stText = before <> valueText layout value <> afterValue before (stText statement)}
+        Entry _ before -> statement{stText = before <> valueText (wtLayout writing) value <> afterValue before (stText statement)}
         Header _ _ -> statement
         Aside -> statement
 
     afterLast :: Value -> [Statement] -> [Statement]
     afterLast value others =
         let (asides, entries) = break isEntry (reverse others)
-            new = newEntry layout "" key value
+            new = newEntry writing key value
          in if null entries then others <> [new] else reverse entries <> (new : reverse asides)
 
     isEntry :: Statement -> Bool
@@ -464,7 +491,7 @@ valueText layout = \case
     String text -> quoted text
     Number n -> numberText n
     Bool b -> if b then "true" else "false"
-    Null -> quoted ""
+    Null -> "null" -- No TOML value, so a text that holds it is refused when it is read back.
 
 numberText :: Scientific -> Text
 numberText n

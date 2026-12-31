@@ -4270,7 +4270,8 @@ class Client:
         A file can also be given as all that it is to say (wire revision 170):
         ``{"columns": [...], "rows": [[...]]}`` for a table, its cells as
         text, and the keys and values of a recipe. What says the same keeps
-        its writing and its comments::
+        its writing and its comments. One that cannot be written, such as a
+        row shorter than its columns, is refused before the others are read::
 
             client.write_recipes({"bakery.csv": {"columns": ["bakery", "power"], "rows": [["north", "900"]]}})
 

@@ -30,7 +30,8 @@ import qualified Data.Text as T
 
 import Data.CsvText (Grid (..), gridOf, gridSaying, readCsv)
 import Data.TomlText (Layout (..), saidByToml, tomlSaying)
-import Database.RecipeFile (FileKind (..), FileName (..), TableName (..), fileKind)
+import Database.EntryKind (kindName)
+import Database.RecipeFile (ColumnName (..), FileKind (..), FileName (..), TableName (..), fileKind, rowColumn)
 
 -- | A file of a process model to write.
 data FileSent
@@ -73,12 +74,18 @@ textSent :: FileName -> Maybe Text -> FileSent -> Either Text Text
 textSent file kept = \case
     AsText text -> Right text
     AsSaid said -> case fileKind file of
-        Just (CsvFile (TableName name)) -> first T.pack (parseEither asGrid (Object said)) >>= \grid -> gridSaying name grid before
+        Just (CsvFile (TableName name)) -> first T.pack (parseEither asGrid (Object said)) >>= \grid -> gridSaying (rowsToldBy name grid) grid before
         Just (TomlFile _) -> tomlSaying recipeLayout said before
         Nothing -> Left misnamed
   where
     before :: Text
     before = fromMaybe "" kept
+
+    -- A table of its own rows has a column of its name, a list numbers them.
+    rowsToldBy :: Text -> Grid -> Text
+    rowsToldBy name grid = if name `elem` grColumns grid then name else numbered
+      where
+        ColumnName numbered = rowColumn
 
     asGrid :: Value -> Parser Grid
     asGrid = withObject "table" $ \fields -> case KM.keys (KM.filterWithKey (\key _ -> key `notElem` ["columns", "rows"]) fields) of
@@ -93,5 +100,5 @@ recipeLayout :: Layout
 recipeLayout =
     Layout
         { loNamed = ["variant", "line", "check"]
-        , loOrder = ["name", "variants", "process", "place", "product", "description", "variant", "check", "line", "kind", "for_each", "recipe", "row", "supplier", "flow", "amount", "unit", "left", "right", "within", "accept", "replace", "remove", "add", "reason", "computed", "inputs", "emissions", "resources", "wastes", "checks", "exceptions"]
+        , loOrder = ["name", "variants", "process", "place", "product", "description"] <> map kindName [minBound .. maxBound] <> ["variant", "check", "line", "kind", "for_each", "recipe", "supplier", "flow", "amount", "unit", "left", "right", "within", "accept", "replace", "remove", "add", "reason", "computed", "inputs", "emissions", "resources", "wastes", "checks", "exceptions"]
         }
