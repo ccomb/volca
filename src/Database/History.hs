@@ -216,7 +216,7 @@ describeOp namer madeBefore op = case op of
   where
     wrote :: Transfer -> (Text, [Text])
     wrote transfer =
-        ( "Wrote the process model" <> naming ": " (M.keys (M.filter isJust (rwFiles written)))
+        ( "Changed a family of processes" <> naming ": " (M.keys (M.filter isJust (rwFiles written)))
         , ["Removed the " <> (if M.size gone == 1 then "file" else "files") <> naming " " (M.keys gone) | let gone = M.filter isNothing (rwFiles written), not (M.null gone)]
             <> tally "Made" ((now S.\\ earlier) S.\\ taken)
             <> tally "Removed" ((earlier S.\\ now) S.\\ M.keysSet kept)
@@ -412,7 +412,7 @@ describeFlowLine namer = \case
     CasLine flow cas before ->
         "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
     SubcompartmentLine (Refiling flow place _ moved) ->
-        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> (if moved == 0 then "the process model" else counted moved "exchange" "exchanges")
+        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> (if moved == 0 then "a family of processes" else counted moved "exchange" "exchanges")
 
 parameterValue :: Parameter -> Text
 parameterValue parameter = value (parameterDefinition parameter) <> maybe "" (" " <>) (parameterUnit parameter)
