@@ -4192,6 +4192,8 @@ class Client:
         files: Mapping[str, str | None],
         collection: str,
         *,
+        take_over: Sequence[str] = (),
+        keep: Sequence[str] = (),
         db_name: str | None = None,
     ) -> dict:
         """What a write of these files would change, scored and not written::
@@ -4201,7 +4203,8 @@ class Client:
                 one["variant"], one["fate"]  # ("north", "changes")
                 one["before"]["scores"], one["after"]["scores"]
 
-        ``files`` are those of :meth:`write_recipes`, and ``collection`` the
+        ``files``, ``take_over`` and ``keep`` are those of
+        :meth:`write_recipes`, and ``collection`` the
         method collection to score with. ``processes`` holds each process of
         the model that would appear, leave, change or stop, and those that buy
         from one of them, each with its ``exchanges`` and its ``scores``
@@ -4221,13 +4224,15 @@ class Client:
         wire revision 170.
         """
         self._require_wire(170, "try_recipes", engine_hint="0.22.0")
-        body = {"files": dict(files), "collection": collection}
+        body = {"files": dict(files), "collection": collection, **self._moved(take_over, keep)}
         return self._call("try_recipes", body=body, db_name=self._db(db_name))
 
     def write_recipes(
         self,
         files: Mapping[str, str | None],
         *,
+        take_over: Sequence[str] = (),
+        keep: Sequence[str] = (),
         note: str | None = None,
         source: dict | None = None,
         db_name: str | None = None,
@@ -4250,12 +4255,26 @@ class Client:
         ``changed`` (the rows that name something else than before),
         ``warnings``, and ``files``, with the identifiers the engine found.
 
+        ``take_over`` names, by ``process_id``, processes written by hand that
+        a row of the model makes from now on under the same name, place,
+        product and unit; ``keep`` names processes the model makes no more
+        after this write, to stay as processes written by hand with the
+        numbers they have now. Each keeps its identifier and what buys it, and
+        the answer lists them in ``takenOver`` and ``kept``. Either needs wire
+        revision 170.
+
         ``note`` and ``source`` are those of :meth:`edit_exchanges`. Needs
         wire revision 169.
         """
-        self._require_wire(169, "write_recipes", engine_hint="0.22.0")
-        body = {"files": dict(files), **self._stated(note, source, "write_recipes")}
+        moved = self._moved(take_over, keep)
+        self._require_wire(170 if moved else 169, "write_recipes", engine_hint="0.22.0")
+        body = {"files": dict(files), **moved, **self._stated(note, source, "write_recipes")}
         return self._call("write_recipes", body=body, db_name=self._db(db_name))
+
+    @staticmethod
+    def _moved(take_over: Sequence[str], keep: Sequence[str]) -> dict[str, list[str]]:
+        """The processes that change sides with a write of a process model, left out when there is none."""
+        return {name: list(ids) for name, ids in (("take_over", take_over), ("keep", keep)) if ids}
 
     def database_history(self, *, db_name: str | None = None) -> list[dict]:
         """Every change made to the database, oldest first::

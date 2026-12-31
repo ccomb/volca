@@ -90,6 +90,7 @@ library
                      , Database.EntryKind
                      , Database.Author
                      , Database.Block
+                     , Database.KeptProcess
                      , Database.Line
                      , Database.Rebuild
                      , Database.Child
@@ -500,6 +501,7 @@ test-suite lca-tests
                      , RecipeHttpSpec
                      , RecipeScoresSpec
                      , RecipeWriteSpec
+                     , RecipeTransferSpec
                      , RecipeTrialSpec
                      , RecipeJournalSpec
                      , RecordedSupplierSpec

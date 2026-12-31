@@ -209,6 +209,7 @@ data Quantity = Quantity
     , quUnit :: !UUID
     , quComment :: !(Maybe Text)
     }
+    deriving (Eq, Show)
 
 supplierLine :: Bought -> Quantity -> Exchange
 supplierLine bought quantity =
@@ -306,6 +307,7 @@ data ProcessTexts = ProcessTexts
     , ptDescription :: ![Text]
     , ptEntries :: ![ActivityEntry]
     }
+    deriving (Eq, Show)
 
 -- | A process from its texts, the unit of its reference product and its lines.
 buildActivity :: ProcessTexts -> Text -> [Exchange] -> Activity

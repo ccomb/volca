@@ -71,6 +71,10 @@ module RecipeFixture (
     rewriting,
     renamedWrite,
     shouldHoldAs,
+    shouldBeAs,
+    reloaded,
+    withoutBackground,
+    withoutOrganic,
 ) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
@@ -87,7 +91,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import System.IO.Temp (withSystemTempDirectory)
-import Test.Hspec (Expectation, expectationFailure, shouldBe)
+import Test.Hspec (Expectation, expectationFailure, shouldBe, shouldReturn)
 
 import Config (defaultConfig)
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
@@ -98,12 +102,12 @@ import Database.CrossLinking (buildIndexedDatabaseFromDB)
 import Database.Edit (RecipesSent (..), WriteVerb (..), createDatabase, refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (nothingStated)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
-import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), finalizeDatabase, getDatabase, initDatabaseManager, loadDatabase, relinkDatabase, removeDependencyFromStaged, unloadDatabase)
 import Database.MatrixBuild (findProducer)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), byRecipe, readBook)
-import Database.RecipeWrite (Background (..), WriteContext (..))
+import Database.RecipeWrite (Background (..), WriteContext (..), filesAlone)
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import TestHelpers (dbConfigFor, install, mkActivity, withDataDirAt)
@@ -280,7 +284,7 @@ its water from a river, which has the database know that flow.
 withWater :: (DatabaseManager -> IO a) -> IO a
 withWater act = withCreated waterBackground $ \manager _ -> do
     built . first refusalMessage . void =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [drawing "River pump" riverId]
-    built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just waterFiles}
+    built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just waterFiles)}
     act manager
 
 -- | A process written by its author that draws this water.
@@ -595,6 +599,29 @@ shouldHoldAs got wanted = do
             ]
         , as got /= as wanted
         ]
+
+-- | The same, bought from the same databases.
+shouldBeAs :: Database -> Database -> Expectation
+shouldBeAs got wanted = do
+    got `shouldHoldAs` wanted
+    S.fromList (dbCrossDBLinks got) `shouldBe` S.fromList (dbCrossDBLinks wanted)
+
+-- | The model as the engine gives it back from its files.
+reloaded :: DatabaseManager -> IO Database
+reloaded manager = do
+    unloadDatabase manager "model" `shouldReturn` Right ()
+    void (loadDatabase manager "model" >>= built)
+    heldModel manager
+
+-- | The model once the database it buys from is gone.
+withoutBackground :: DatabaseManager -> Expectation
+withoutBackground manager = do
+    (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
+    (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+
+-- | The files without one of the two chains, and so without its farm nor its ginning.
+withoutOrganic :: M.Map FileName Text
+withoutOrganic = changed "chain.csv" "IN organic,IN,1700,0.01,340,560,1.60,0.25,180,0,30\n" "" (changed "fertiliser_use.csv" "1,IN organic,compost,5000\n" "" chainFiles)
 
 judgedIn :: Database -> AuthorContext
 judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}

@@ -111,15 +111,22 @@ data DatabaseAction
     | -- | Write the files of a database's process model in a folder.
       DbRecipesGet DbFolder Differing
     | -- | Score what sending the files of a folder would change, under this method collection (@--method@), and write nothing.
-      DbRecipesTry DbFolder Text
+      DbRecipesTry DbFolder MovedIds Text
     | -- | Send the files of a folder as a database's process model, with why (@--note@).
-      DbRecipesWrite DbFolder (Maybe Text)
+      DbRecipesWrite DbFolder MovedIds (Maybe Text)
     deriving (Eq, Show, Generic)
 
 -- | A database, and the folder that holds the files of its process model.
 data DbFolder = DbFolder
     { dfDb :: Text
     , dfFolder :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+-- | The identifiers of the processes that change sides with a write of the model.
+data MovedIds = MovedIds
+    { miTakeOver :: [Text]
+    , miKeep :: [Text]
     }
     deriving (Eq, Show, Generic)
 

@@ -161,6 +161,26 @@ def test_try_recipes_sends_the_files_and_the_collection(mocked_client, make_resp
     assert answer["unchanged"] == 2
 
 
+def test_the_processes_that_change_sides_are_sent_when_there_are_some(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 170
+    session.post.return_value = make_response({"takenOver": [], "kept": []})
+    client.write_recipes({}, take_over=["a_b"], keep=["c_d"])
+    assert session.post.call_args[1]["json"] == {"files": {}, "take_over": ["a_b"], "keep": ["c_d"]}
+    client.try_recipes({}, "EF 3.1", keep=["c_d"])
+    assert session.post.call_args[1]["json"] == {"files": {}, "collection": "EF 3.1", "keep": ["c_d"]}
+
+
+def test_taking_over_needs_revision_170(mocked_client):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 169
+    with pytest.raises(VolcaError, match="wire revision >= 170"):
+        client.write_recipes({}, take_over=["a_b"])
+    session.post.assert_not_called()
+
+
 def test_try_recipes_needs_revision_170(mocked_client):
     client, session = mocked_client
     client._checked = True

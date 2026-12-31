@@ -224,11 +224,14 @@ spec = do
             parseCmd ["database", "recipes", "get", "mydb", "here", "--force"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") ReplaceDiffering)
 
         it "parses `database recipes try NAME FOLDER --method COLLECTION`" $
-            parseCmd ["database", "recipes", "try", "mydb", "here", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") "EF 3.1")
+            parseCmd ["database", "recipes", "try", "mydb", "here", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") (MovedIds [] []) "EF 3.1")
 
         it "parses `database recipes write NAME FOLDER [--note WHY]`" $ do
-            parseCmd ["database", "recipes", "write", "mydb", "here"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") Nothing)
-            parseCmd ["database", "recipes", "write", "mydb", "here", "--note", "survey 2026"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (Just "survey 2026"))
+            parseCmd ["database", "recipes", "write", "mydb", "here"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (MovedIds [] []) Nothing)
+            parseCmd ["database", "recipes", "write", "mydb", "here", "--note", "survey 2026"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (MovedIds [] []) (Just "survey 2026"))
+        it "parses the processes that change sides, as many as named" $ do
+            parseCmd ["database", "recipes", "write", "mydb", "here", "--take-over", "a_b", "--take-over", "c_d", "--keep", "e_f"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (MovedIds ["a_b", "c_d"] ["e_f"]) Nothing)
+            parseCmd ["database", "recipes", "try", "mydb", "here", "--keep", "e_f", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") (MovedIds [] ["e_f"]) "EF 3.1")
 
         it "parses `database upload FILE --name NAME`" $ do
             cmd <- parseCmd ["database", "upload", "db.7z", "--name", "My DB"]

@@ -39,8 +39,8 @@ import Database.Edit (DeleteOutcome (..), DeleteRequest (..), DeleteRun (..), Fl
 import Database.Journal (Refiling (..), filings, journalPath, nothingStated, readJournal)
 import Database.Line (Quantity (..), productFlowOf, productLine, recorded, supplierLine)
 import Database.Loader (GapEdge (..), GapReason (..), lostDemands)
-import Database.Manager (DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), RelinkOutcome (..), addDependencyToStaged, finalizeDatabase, linkedAgain, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
-import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), applyRecipes, insertActivities)
+import Database.Manager (DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), RelinkOutcome (..), addDependencyToStaged, finalizeDatabase, linkedAgain, withReservedName)
+import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), Transfer (..), applyRecipes, applyTransfer, insertActivities)
 import Database.Recipe (Blocking (..), Uncounted (..))
 import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierHome (..), SupplierKey, Variant (..), bookTexts, readBook)
 import Database.RecipeWrite
@@ -313,13 +313,13 @@ fillBookSpec = describe "fillBook" $ do
     filling = fillingIn (buyingFrom [("background", background)] emptyDb) noRecipes
 
     fillingIn :: WriteContext -> Recipes -> M.Map FileName Text -> IO Filled
-    fillingIn given kept = either (fail . T.unpack . T.unlines . NE.toList) pure . fillBook given kept . readingOf
+    fillingIn given kept = either (fail . T.unpack . T.unlines . NE.toList) pure . fillBook given nothingMoves kept . readingOf
 
     refused :: M.Map FileName Text -> [Text]
     refused = refusedBeside background
 
     refusedBeside :: SimpleDatabase -> M.Map FileName Text -> [Text]
-    refusedBeside sold = either NE.toList (const []) . fillBook (buyingFrom [("background", sold)] emptyDb) noRecipes . readingOf
+    refusedBeside sold = either NE.toList (const []) . fillBook (buyingFrom [("background", sold)] emptyDb) nothingMoves noRecipes . readingOf
 
     -- The model as it is sent, one text of its suppliers in the place of another.
     suppliers :: Text -> Text -> M.Map FileName Text
@@ -373,19 +373,19 @@ planRecipesSpec = do
 
         it "records the processes it makes or removes, and none that stays as it was" $ do
             new <- planning (beside emptyDb) sentFiles
-            rwMade <$> plWritten new `shouldBe` Just (rwMade firstWrite)
+            rwMade . tnWritten <$> plWritten new `shouldBe` Just (rwMade firstWrite)
             db <- fst <$> writing (beside emptyDb) sentFiles
             same <- planning (beside db) (changed "chain.csv" "1.60" "1.70" chainFiles)
-            rwMade <$> plWritten same `shouldBe` Just M.empty
-            renamed <- shouldPlan (planRecipes (beside db) (rwFiles renamedWrite))
-            rwMade <$> plWritten renamed `shouldBe` Just (rwMade renamedWrite)
+            rwMade . tnWritten <$> plWritten same `shouldBe` Just M.empty
+            renamed <- shouldPlan (planRecipes (beside db) (filesAlone (rwFiles renamedWrite)))
+            rwMade . tnWritten <$> plWritten renamed `shouldBe` Just (rwMade renamedWrite)
 
         it "brings the flows and the units of what is made, and none of what the database holds" $ do
-            brought <- maybe mempty rwFlows . plWritten <$> planning (beside emptyDb) sentFiles
+            brought <- maybe mempty (rwFlows . tnWritten) . plWritten <$> planning (beside emptyDb) sentFiles
             S.fromList (map tfName (afTech brought)) `shouldBe` S.fromList ["compost", "urea", "electricity", "lorry transport", "heat", "seed cotton", "cotton fibre"]
             db <- fst <$> writing (beside emptyDb) sentFiles
             again <- planning (beside db) (changed "chain.csv" "1.60" "1.70" chainFiles)
-            rwFlows <$> plWritten again `shouldBe` Just mempty
+            rwFlows . tnWritten <$> plWritten again `shouldBe` Just mempty
 
         it "brings the unit a recipe counts its product in" $ do
             (db, told) <- writing (beside emptyDb) (changed "farm.toml" "amount = 1, unit = \"kg\"" "amount = 0.001, unit = \"t\"" sentFiles)
@@ -416,7 +416,7 @@ planRecipesSpec = do
         it "keeps in the journal only the files that change" $ do
             db <- held
             planned <- planning (beside db) filledCell
-            M.keys . rwFiles <$> plWritten planned `shouldBe` Just ["chain.csv"]
+            M.keys . rwFiles . tnWritten <$> plWritten planned `shouldBe` Just ["chain.csv"]
 
         it "refuses at once what no cell reads, what no cell names, and a supplier that cannot be" $
             refusals (beside emptyDb) (changed "suppliers.csv" "urea,background" "rail,background,rail transport,GLO,rail transport,t*km,,,\nurea,nowhere" (withAltitude sentFiles))
@@ -424,7 +424,7 @@ planRecipesSpec = do
 
         it "refuses to remove a file the model does not have" $ do
             db <- held
-            refusalsOf (planRecipes (beside db) (M.fromList [("farms.toml", Nothing), ("chain.csv", Just (fileOf "chain.csv" filledCell))]))
+            refusalsOf (planRecipes (beside db) (filesAlone (M.fromList [("farms.toml", Nothing), ("chain.csv", Just (fileOf "chain.csv" filledCell))])))
                 `shouldBe` ["farms.toml: this database holds no such file"]
 
         it "blocks the variants whose supplier is not found, with what comes nearest" $ do
@@ -553,9 +553,9 @@ planRecipesSpec = do
 
         it "refuses to rename or to remove a process that one written by hand buys, naming it" $ do
             db <- held >>= buying "Weaving" (minted "farm" "IN organic")
-            refusals (beside db) renamed `shouldBe` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by Weaving (FR)"]
+            refusals (beside db) renamed `shouldBe` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by Weaving (FR); to leave it there as a process written by hand, give " <> processRefText (minted "farm" "IN organic") <> " in keep"]
             sold <- held >>= buying "Spinning" (minted "ginning" "IN organic")
-            refusals (beside sold) withoutOrganic `shouldBe` ["the recipe ginning for IN organic cannot be removed or renamed: what it makes is bought by Spinning (FR)"]
+            refusals (beside sold) withoutOrganic `shouldBe` ["the recipe ginning for IN organic cannot be removed or renamed: what it makes is bought by Spinning (FR); to leave it there as a process written by hand, give " <> processRefText (minted "ginning" "IN organic") <> " in keep"]
 
         it "removes a variant that nothing written buys" $ do
             db <- held
@@ -565,7 +565,7 @@ planRecipesSpec = do
 
         it "keeps the same processes when a recipe changes its file" $ do
             db <- held
-            planned <- shouldPlan (planRecipes (beside db) (M.fromList [("farm.toml", Nothing), ("growing.toml", M.lookup "farm.toml" chainFiles), ("ginning.toml", M.lookup "ginning.toml" (changed "ginning.toml" "recipe = \"farm\"" "recipe = \"growing\"" chainFiles))]))
+            planned <- shouldPlan (planRecipes (beside db) (filesAlone (M.fromList [("farm.toml", Nothing), ("growing.toml", M.lookup "farm.toml" chainFiles), ("ginning.toml", M.lookup "ginning.toml" (changed "ginning.toml" "recipe = \"farm\"" "recipe = \"growing\"" chainFiles))])))
             let told = plReport planned
             (rtMade told, rtRemoved told) `shouldBe` (M.empty, M.empty)
             after <- applying (beside db) planned
@@ -577,7 +577,7 @@ planRecipesSpec = do
                 `shouldBe` ["the recipe farm for IN organic and the recipe farm for TR conventional have one identifier"]
             let farm = minted "farm" "IN organic"
             own <- built (insertActivities fixtureUnits [inserted farm (activityMaking "seed cotton production, IN organic" farm){activityLocation = "IN"}] homeDb)
-            refusals (beside own) sentFiles `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier"]
+            refusals (beside own) sentFiles `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier: for the model to make this process from now on, give " <> processRefText farm <> " in take_over"]
 
         it "says what is counted nowhere, with the reason written" $ do
             (_, told) <- writing (beside emptyDb) (changed "fertiliser.csv" "compost,compost" "compost,none: grown on site" (changed "suppliers.csv" "compost,background,compost production,IN,compost,kg,,,\n" "" sentFiles))
@@ -592,7 +592,7 @@ planRecipesSpec = do
     describe "tryRecipes" $ do
         it "refuses with the words of the write, and otherwise plans what the write does" $ do
             db <- held
-            let answers = [(planRecipes given files, tryRecipes given files) | given <- [beside emptyDb, beside db], files <- M.singleton "farms.toml" Nothing : map (M.map Just) everyKind]
+            let answers = [(planRecipes given (filesAlone files), tryRecipes given (filesAlone files)) | given <- [beside emptyDb, beside db], files <- M.singleton "farms.toml" Nothing : map (M.map Just) everyKind]
             for_ answers $ \case
                 (Left why, Left alike) -> alike `shouldBe` why
                 (Left why, Right tried) -> trRefusals tried `shouldBe` NE.toList why
@@ -600,8 +600,8 @@ planRecipesSpec = do
                 (Right planned, Right tried) -> do
                     trRefusals tried `shouldBe` []
                     trReport tried `shouldBe` plReport planned
-                    fmap rwFiles (trWritten tried) `shouldBe` fmap rwFiles (plWritten planned)
-                    fmap ((`M.withoutKeys` M.keysSet (trHeldBack tried)) . rwMade) (trWritten tried) `shouldBe` fmap rwMade (plWritten planned)
+                    fmap (rwFiles . tnWritten) (trWritten tried) `shouldBe` fmap (rwFiles . tnWritten) (plWritten planned)
+                    fmap ((`M.withoutKeys` M.keysSet (trHeldBack tried)) . rwMade . tnWritten) (trWritten tried) `shouldBe` fmap (rwMade . tnWritten) (plWritten planned)
             [any kind answers | kind <- [isLeft . snd, either (const False) (not . null . trRefusals) . snd, either (const False) (not . M.null . trHeldBack) . snd]] `shouldBe` [True, True, True]
 
         it "makes a process that only a check holds back, with the one that buys from it, and says so" $ do
@@ -611,21 +611,21 @@ planRecipesSpec = do
             tried <- trying (beside emptyDb) files
             trRefusals tried `shouldBe` []
             trHeldBack tried `shouldBe` M.fromList [(farmIn, low :| []), (farmTr, high :| []), (ginningIn, low :| [])]
-            fmap (M.keys . rwMade) (trWritten tried) `shouldBe` Just [farmIn, farmTr, ginningIn]
+            fmap (M.keys . rwMade . tnWritten) (trWritten tried) `shouldBe` Just [farmIn, farmTr, ginningIn]
             rtMade (trReport tried) `shouldBe` M.empty
 
         it "keeps a process already made that a check refuses, and says the refusal" $ do
             db <- held
             tried <- trying (beside db) checked
             trRefusals tried `shouldBe` refusals (beside db) checked
-            (fmap rwMade (trWritten tried), M.keys (trStopped tried)) `shouldBe` (Just M.empty, [])
+            (fmap (rwMade . tnWritten) (trWritten tried), M.keys (trStopped tried)) `shouldBe` (Just M.empty, [])
             M.keys (trHeldBack tried) `shouldBe` [ginningIn]
 
         it "stops a process already made that has no number any more, with the reason" $ do
             db <- held
             tried <- trying (beside db) (changed "chain.csv" "180,0,30" "180,,30" chainFiles)
             fmap (\one -> (soVariant one, soWhy one)) (trStopped tried) `shouldBe` M.singleton (minted "ginning" "IN organic") (ginningIn, Blocking "chain.csv, IN organic: lpg_ginning is empty" :| [])
-            fmap rwMade (trWritten tried) `shouldBe` Just (M.singleton ginningIn Nothing)
+            fmap (rwMade . tnWritten) (trWritten tried) `shouldBe` Just (M.singleton ginningIn Nothing)
 
     describe "readRecipes" $ do
         it "gives the files as they are kept, and what blocks the variants that are not made" $ do
@@ -645,7 +645,7 @@ planRecipesSpec = do
             keysOf back `shouldBe` S.fromList (map snd mintedMade)
 
         it "of a database that has no model says nothing" $
-            readRecipes (beside emptyDb) `shouldBe` RecipesReport{rtFiles = M.empty, rtMade = M.empty, rtRemoved = M.empty, rtReady = [], rtBlocked = M.empty, rtUncounted = [], rtLost = [], rtElsewhere = M.empty, rtSeveral = M.empty, rtChanged = [], rtWarnings = []}
+            readRecipes (beside emptyDb) `shouldBe` RecipesReport{rtFiles = M.empty, rtMade = M.empty, rtRemoved = M.empty, rtTaken = M.empty, rtKept = M.empty, rtReady = [], rtBlocked = M.empty, rtUncounted = [], rtLost = [], rtElsewhere = M.empty, rtSeveral = M.empty, rtChanged = [], rtWarnings = []}
 
         it "still answers when a write of the same files would be refused, and says why" $ do
             db <- held
@@ -657,20 +657,20 @@ planRecipesSpec = do
     beside = buyingFrom [("background", background)]
 
     planning :: WriteContext -> M.Map FileName Text -> IO RecipePlan
-    planning given = shouldPlan . planRecipes given . M.map Just
+    planning given = shouldPlan . planRecipes given . filesAlone . M.map Just
 
     shouldPlan :: Either (NonEmpty Text) RecipePlan -> IO RecipePlan
     shouldPlan = either (fail . T.unpack . T.unlines . NE.toList) pure
 
     applying :: WriteContext -> RecipePlan -> IO Database
-    applying given planned = built (maybe (Right (wcDatabase given)) (applyRecipes (editingContext (wcUnits given) (wcDatabase given) [])) (plWritten planned))
+    applying given planned = built (maybe (Right (wcDatabase given)) (applyTransfer (editingContext (wcUnits given) (wcDatabase given) [])) (plWritten planned))
 
     -- What a write does, done.
     writing :: WriteContext -> M.Map FileName Text -> IO (Database, RecipesReport)
     writing given files = planning given files >>= \planned -> (,) <$> applying given planned <*> pure (plReport planned)
 
     trying :: WriteContext -> M.Map FileName Text -> IO Tried
-    trying given = either (fail . T.unpack . T.unlines . NE.toList) pure . tryRecipes given . M.map Just
+    trying given = either (fail . T.unpack . T.unlines . NE.toList) pure . tryRecipes given . filesAlone . M.map Just
 
     -- Files that a write takes, refuses, or takes in part.
     everyKind :: [M.Map FileName Text]
@@ -691,7 +691,7 @@ planRecipesSpec = do
         ]
 
     refusals :: WriteContext -> M.Map FileName Text -> [Text]
-    refusals given = refusalsOf . planRecipes given . M.map Just
+    refusals given = refusalsOf . planRecipes given . filesAlone . M.map Just
 
     refusalsOf :: Either (NonEmpty Text) RecipePlan -> [Text]
     refusalsOf = either NE.toList (const [])
@@ -705,7 +705,7 @@ planRecipesSpec = do
     ginningIn = Variant "ginning" "IN organic"
     ginningTr = Variant "ginning" "TR conventional"
 
-    filledCell, renamed, checked, oneMore, withoutOrganic :: M.Map FileName Text
+    filledCell, renamed, checked, oneMore :: M.Map FileName Text
     filledCell = changed "chain.csv" "210,,25" "210,0,25" chainFiles
     renamed = changed "farm.toml" "seed cotton production" "seed cotton growing" chainFiles
     -- What the fibre and the seed of a bale weigh, of the thousand kilograms it is ginned from.
@@ -713,7 +713,6 @@ planRecipesSpec = do
     oneMore =
         M.adjust (<> "3,IN modern,compost,2000\n") "fertiliser_use.csv" $
             M.adjust (<> "IN modern,IN,2100,0.01,340,560,1.60,0.25,180,0,30\n") "chain.csv" chainFiles
-    withoutOrganic = changed "chain.csv" "IN organic,IN,1700,0.01,340,560,1.60,0.25,180,0,30\n" "" (changed "fertiliser_use.csv" "1,IN organic,compost,5000\n" "" chainFiles)
 
     -- The two farms, and nothing they do not read.
     farmsAlone :: M.Map FileName Text
@@ -875,7 +874,7 @@ writeRecipesSpec = describe "writeRecipes" $ do
             fmap length <$> readJournal home `shouldReturn` Right 1
   where
     sent :: M.Map FileName Text -> RecipesSent
-    sent files = RecipesSent{stStated = nothingStated, stFiles = M.map Just files}
+    sent files = RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just files)}
 
     -- As a file states it: the identifier of each supplier, and not the database that holds it.
     byIdentifier :: Activity -> Activity
@@ -910,11 +909,6 @@ writeRecipesSpec = describe "writeRecipes" $ do
 
     suppliedBy :: Database -> S.Set Text
     suppliedBy = S.fromList . map cdlSourceDatabase . dbCrossDBLinks
-
-    withoutBackground :: DatabaseManager -> Expectation
-    withoutBackground manager = do
-        (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
-        (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
 
     weaving :: Text -> ProcessRef -> AuthoredActivity
     weaving name supplier =
@@ -982,7 +976,7 @@ otherGesturesSpec = describe "another edit of the database" $ do
                 _ <- filing manager waterId
                 files <- bookTexts . rsBook . dbRecipes <$> heldModel manager
                 let broughtBack = changed "flows.csv" ("river,m3,," <> UUID.toText riverId) (",m3,," <> UUID.toText waterId) files
-                told <- writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just broughtBack}
+                told <- writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just broughtBack)}
                 fmap (map chKey . rtChanged) (first refusalMessage told) `shouldBe` Right [Right "water"]
                 frModelMoved <$> filing manager waterId `shouldReturn` 2
                 live <- heldModel manager
@@ -993,7 +987,7 @@ otherGesturesSpec = describe "another edit of the database" $ do
                 files <- bookTexts . rsBook . dbRecipes <$> heldModel manager
                 let others = M.map (T.replace "IN organic" "IN planned" . T.replace "TR conventional" "TR planned") files
                     undrawn = changed "chain.csv" "TR,3800" "TR," (changed "chain.csv" "IN,1700" "IN," others)
-                told <- writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just undrawn}
+                told <- writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just undrawn)}
                 fmap (M.size . rtRemoved) (first refusalMessage told) `shouldBe` Right 3
                 refused <- editFlows manager "model" noOrigin nothingStated [SetSubcompartment waterId (NamedSubcompartment "river")]
                 void (first refusalMessage refused) `shouldBe` Left "No process of this database exchanges \"Water\": there is nothing to file."
@@ -1021,7 +1015,7 @@ otherGesturesSpec = describe "another edit of the database" $ do
     withDigger act = withEmptyModel $ \manager -> do
         let digger = (drawing "Digger" n2oId){aaProducts = OneProduct (made "compost" 1), aaExchanges = [AuthoredLine (AuthoredBio (FlowById n2oId) Emission 0.1 (Just "kg") Nothing Nothing) FromCall]}
         _ <- built . first refusalMessage =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [digger]
-        _ <- built . first refusalMessage =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just (changed "suppliers.csv" "compost,background,compost production,IN" "compost,,Digger,IN" sentFiles)}
+        _ <- built . first refusalMessage =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just (changed "suppliers.csv" "compost,background,compost production,IN" "compost,,Digger,IN" sentFiles))}
         act manager
 
     deletion :: DeleteRun -> SpareChoice -> DeleteRequest
@@ -1056,17 +1050,6 @@ otherGesturesSpec = describe "another edit of the database" $ do
 
     drawnBy :: UUID -> [Exchange] -> [Double]
     drawnBy flow lines' = [exchangeAmount line | line <- lines', exchangeFlowId line == flow]
-
-reloaded :: DatabaseManager -> IO Database
-reloaded manager = do
-    unloadDatabase manager "model" `shouldReturn` Right ()
-    void (loadDatabase manager "model" >>= built)
-    heldModel manager
-
-shouldBeAs :: Database -> Database -> Expectation
-shouldBeAs got wanted = do
-    got `shouldHoldAs` wanted
-    S.fromList (dbCrossDBLinks got) `shouldBe` S.fromList (dbCrossDBLinks wanted)
 
 modelHome :: IO FilePath
 modelHome = (</> "model") <$> getDatabaseUploadsDir

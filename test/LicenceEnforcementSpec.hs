@@ -195,8 +195,8 @@ spec = do
         it "refuses the files of a process model, which hold its amounts, to a write that would answer them too" $ do
             manager <- managerUnder inventoryKept
             statusOf manager (readRecipesHandler "sample") `shouldReturn` Just 403
-            statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing)) `shouldReturn` Just 403
-            statusOf manager (tryRecipesH "sample" (RecipesTryRequest M.empty collectionName)) `shouldReturn` Just 403
+            statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing Nothing Nothing)) `shouldReturn` Just 403
+            statusOf manager (tryRecipesH "sample" (RecipesTryRequest M.empty Nothing Nothing collectionName)) `shouldReturn` Just 403
 
         it "refuses a comparison whose other database keeps its inventory" $ do
             manager <- managerUnder LicenceUnstated

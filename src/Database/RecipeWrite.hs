@@ -17,6 +17,9 @@ module Database.RecipeWrite (
     Filled (..),
     Changed (..),
     fillBook,
+    nothingMoves,
+    RecipesAsked (..),
+    filesAlone,
     RecipePlan (..),
     RecipesReport (..),
     planRecipes,
@@ -48,10 +51,11 @@ import qualified Data.Vector as V
 import Data.Indexing (groupInOrder)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.Author
-import Database.Block (Row, askedFor, heldRows, listed, listedWith, processName, productKey, rowActivity, rowsOf, vocabularyOf, writtenOf)
+import Database.Block (MadeBy (..), ResolvedRow (..), Row (..), askedFor, heldRows, listed, listedWith, processName, productKey, resolveRow, rowActivity, rowProducts, rowsOf, vocabularyOf, writtenOf)
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
+import Database.KeptProcess (KeptProcess, keptProcess)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
-import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), changesFrom, identityWords, withAdopted, withChanges)
+import Database.Rebuild (AdoptedFlows (..), Moved (..), RecipesWritten (..), Transfer (..), changesFrom, identityWords, withAdopted, withChanges)
 import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Twice (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
 import Database.RecipeFile
 import qualified Search.BM25 as BM25
@@ -118,12 +122,13 @@ said.
 -}
 fillBook ::
     WriteContext ->
+    Moving ->
     -- | The model the database holds
     Recipes ->
     -- | The model sent
     RecipeBook ->
     Either (NonEmpty Text) Filled
-fillBook given kept sent = do
+fillBook given moving kept sent = do
     (suppliers, flows) <- toEither ((,) <$> M.traverseWithKey supplier (shSuppliers sheets) <*> M.traverseWithKey flow (shFlows sheets))
     book <- withRows (M.map seRow suppliers) (M.map seRow flows) sent
     let standing = M.mapMaybe (either (const Nothing) Just . seStanding) suppliers
@@ -146,7 +151,7 @@ fillBook given kept sent = do
     before = bookSheets (rsBook kept)
 
     market :: Market
-    market = marketOf given kept sent
+    market = marketOf given moving kept sent
 
     supplier :: SupplierKey -> SupplierRow -> Checked (Settled SupplierRow RowStanding)
     supplier key row = settleSupplier market (Asking key (sinceKept identifierOf (M.lookup key (shSuppliers before)) row) (M.findWithDefault mempty key taken)) row
@@ -199,9 +204,63 @@ refOf found = ProcessRef (siActivity found) (siProduct found)
 -- What a write would do
 -- ---------------------------------------------------------------------------
 
+{- | The files a person sends, 'Nothing' for one to remove, and the identifiers of
+the processes to move between the hand and the model.
+-}
+data RecipesAsked = RecipesAsked
+    { raFiles :: !(Map FileName (Maybe Text))
+    , raTakeOver :: ![Text]
+    -- ^ Written here by hand, for a variant to make from now on.
+    , raKeep :: ![Text]
+    -- ^ Made by a variant that leaves with this write, to stay as processes written by hand.
+    }
+
+filesAlone :: Map FileName (Maybe Text) -> RecipesAsked
+filesAlone files = RecipesAsked{raFiles = files, raTakeOver = [], raKeep = []}
+
+-- | The processes asked to change sides, each found on the side it is to leave.
+data Moving = Moving
+    { mvTaken :: !(Map ProcessRef Activity)
+    , mvKept :: !(Map ProcessRef Keeping)
+    }
+
+data Keeping = Keeping
+    { kgActivity :: !Activity
+    , kgProcess :: !KeptProcess
+    }
+
+nothingMoves :: Moving
+nothingMoves = Moving{mvTaken = M.empty, mvKept = M.empty}
+
+-- | Every identifier that names no process of the side it is said to be on is refused at once.
+movingIn :: Database -> RecipesAsked -> Checked Moving
+movingIn db asked = Moving <$> (M.fromList <$> traverse taken (nubOrd (raTakeOver asked))) <*> (M.fromList <$> traverse kept (nubOrd (raKeep asked)))
+  where
+    taken :: Text -> Checked (ProcessRef, Activity)
+    taken named = case resolveRow db named of
+        Nothing -> refused "take_over" named "this database holds no such process"
+        Just (MadeRow made) -> refused "take_over" named (askedFor (mbVariant made) <> " makes it already")
+        Just (WrittenRow (WholeRow _ _)) -> refused "take_over" named "a process of several products is not made by a model"
+        Just (WrittenRow (ProcessRow ref act))
+            | prActivity ref `M.member` dbBlocks db -> refused "take_over" named "a process of several products is not made by a model"
+            | not (writtenHere ref act) -> refused "take_over" named "it was read from the files of this database, and only a process written here can be taken over"
+            | otherwise -> pure (ref, act)
+
+    kept :: Text -> Checked (ProcessRef, Keeping)
+    kept named = case resolveRow db named of
+        Nothing -> refused "keep" named "this database holds no such process"
+        Just (WrittenRow _) -> refused "keep" named "no variant of the model makes it: it is there already as it was written"
+        Just (MadeRow made) -> case M.lookup (mbVariant made) (described (rsBook (dbRecipes db))) of
+            Just (Right texts) -> either (refused "keep" named) (\process -> pure (mbProcess made, Keeping (mbActivity made) process)) (keptProcess (dsTexts texts) (mbActivity made))
+            Just (Left (why :| _)) -> refused "keep" named (blockingText why)
+            Nothing -> refused "keep" named "the model does not describe it any more"
+
+    refused :: Text -> Text -> Text -> Checked a
+    refused list named why = failure (list <> ", " <> named <> ": " <> why)
+
 -- | What a write puts in the database, 'Nothing' when it changes nothing, and what the person is told.
 data RecipePlan = RecipePlan
-    { plWritten :: !(Maybe RecipesWritten)
+    { plWritten :: !(Maybe Transfer)
     , plReport :: !RecipesReport
     }
 
@@ -211,6 +270,10 @@ data RecipesReport = RecipesReport
     , rtMade :: !(Map Variant ProcessRef)
     -- ^ The processes that a write adds.
     , rtRemoved :: !(Map Variant ProcessRef)
+    , rtTaken :: !(Map Variant ProcessRef)
+    -- ^ The processes written by hand that the model makes from now on.
+    , rtKept :: !(Map Variant ProcessRef)
+    -- ^ The processes the model made that stay as if written by hand, under the variant that made them.
     , rtReady :: ![Variant]
     -- ^ In a reading, those that a write would add.
     , rtBlocked :: !(Map Blocking (NonEmpty Variant))
@@ -228,8 +291,8 @@ whole, every reason at once, when the files mean nothing, or when a process that
 is already made could not be made any more: what buys it would lose it. What only
 keeps a new one from being made is said, and the rest is written.
 -}
-planRecipes :: WriteContext -> Map FileName (Maybe Text) -> Either (NonEmpty Text) RecipePlan
-planRecipes given sent = toEither (sentTo given sent (accepted . asChecked given))
+planRecipes :: WriteContext -> RecipesAsked -> Either (NonEmpty Text) RecipePlan
+planRecipes given sent = toEither (sentTo given sent (\moving -> accepted . asChecked given moving))
   where
     accepted :: Weighed -> Checked RecipePlan
     accepted weighed = refusing (weRefusals weighed) (wePlan weighed)
@@ -239,7 +302,7 @@ data Tried = Tried
     { trRefusals :: ![Text]
     , trReport :: !RecipesReport
     -- ^ What the write would answer.
-    , trWritten :: !(Maybe RecipesWritten)
+    , trWritten :: !(Maybe Transfer)
     -- ^ The change, with the processes that a check alone holds back.
     , trHeldBack :: !(Map Variant (NonEmpty Blocking))
     -- ^ Those processes, and those that wait for them.
@@ -256,11 +319,11 @@ data Stopped = Stopped
 {- | What a write of these files would do, computed as far as it can be. Refused
 only when there is nothing to compute, in the words of the write.
 -}
-tryRecipes :: WriteContext -> Map FileName (Maybe Text) -> Either (NonEmpty Text) Tried
+tryRecipes :: WriteContext -> RecipesAsked -> Either (NonEmpty Text) Tried
 tryRecipes given sent = toEither (sentTo given sent tried)
   where
-    tried :: Filled -> Checked Tried
-    tried filled =
+    tried :: Moving -> Filled -> Checked Tried
+    tried moving filled =
         refusing
             (if null (weConfused strict) then [] else weRefusals strict)
             Tried
@@ -272,12 +335,12 @@ tryRecipes given sent = toEither (sentTo given sent tried)
                 }
       where
         strict, lifted :: Weighed
-        strict = asChecked given filled
-        lifted = weighing given filled M.empty
+        strict = asChecked given moving filled
+        lifted = weighing given moving filled M.empty
 
 -- | The model a database holds, and what a write of the same files would do now.
 readRecipes :: WriteContext -> RecipesReport
-readRecipes given = case asChecked given <$> understood given files of
+readRecipes given = case asChecked given nothingMoves <$> understood given nothingMoves files of
     Left refusals -> unanswered{rtWarnings = map refusal (toList refusals)}
     Right Weighed{weRefusals = refusals, wePlan = RecipePlan{plReport = told}} ->
         told{rtFiles = files, rtMade = M.empty, rtReady = M.keys (rtMade told), rtWarnings = rtWarnings told <> map refusal refusals}
@@ -289,13 +352,13 @@ readRecipes given = case asChecked given <$> understood given files of
     refusal = ("A write of these files would be refused: " <>)
 
     unanswered :: RecipesReport
-    unanswered = RecipesReport{rtFiles = files, rtMade = M.empty, rtRemoved = M.empty, rtReady = [], rtBlocked = M.empty, rtUncounted = [], rtLost = [], rtElsewhere = M.empty, rtSeveral = M.empty, rtChanged = [], rtWarnings = []}
+    unanswered = RecipesReport{rtFiles = files, rtMade = M.empty, rtRemoved = M.empty, rtTaken = M.empty, rtKept = M.empty, rtReady = [], rtBlocked = M.empty, rtUncounted = [], rtLost = [], rtElsewhere = M.empty, rtSeveral = M.empty, rtChanged = [], rtWarnings = []}
 
 -- | What a write would do, with what forbids it.
 data Weighed = Weighed
     { weRefusals :: ![Text]
     , weConfused :: ![Text]
-    -- ^ Those of them that leave nothing to compute: several processes under one identifier.
+    -- ^ Those of them that leave nothing to compute: several processes under one identifier, or one that does not change sides.
     , weBlocked :: !(Map Variant (NonEmpty Blocking))
     , weUndone :: !(Map Variant ProcessRef)
     -- ^ The blocked ones that are made today, with what each makes.
@@ -303,52 +366,58 @@ data Weighed = Weighed
     }
 
 -- | The model once these files are sent, every reason at once when they do not even say what it is.
-sentTo :: WriteContext -> Map FileName (Maybe Text) -> (Filled -> Checked a) -> Checked a
-sentTo given sent next = refusing absent () *> either Failure next (understood given (withChanges sent files))
+sentTo :: WriteContext -> RecipesAsked -> (Moving -> Filled -> Checked a) -> Checked a
+sentTo given asked next = (refusing absent () *> movingIn (wcDatabase given) asked) `andThen` \moving -> either Failure (next moving) (understood given moving (withChanges sent files))
   where
+    sent :: Map FileName (Maybe Text)
+    sent = raFiles asked
+
     files :: Map FileName Text
     files = bookTexts (rsBook (dbRecipes (wcDatabase given)))
 
     absent :: [Text]
     absent = [name <> ": this database holds no such file" | (FileName name, Nothing) <- M.toAscList (M.withoutKeys sent (M.keysSet files))]
 
-understood :: WriteContext -> Map FileName Text -> Either (NonEmpty Text) Filled
-understood given files = do
+understood :: WriteContext -> Moving -> Map FileName Text -> Either (NonEmpty Text) Filled
+understood given moving files = do
     sent <- readBook files
-    first (`NE.appendList` judge sent) (fillBook given (dbRecipes (wcDatabase given)) sent)
+    first (`NE.appendList` judge sent) (fillBook given moving (dbRecipes (wcDatabase given)) sent)
 
 -- | As a write weighs it: a check that fails holds back its process.
-asChecked :: WriteContext -> Filled -> Weighed
-asChecked given filled = weighing given filled (failedChecks (fiBook filled))
+asChecked :: WriteContext -> Moving -> Filled -> Weighed
+asChecked given moving filled = weighing given moving filled (failedChecks (fiBook filled))
 
 weighing ::
     WriteContext ->
+    Moving ->
     Filled ->
     -- | The checks that hold back a process
     Map Variant (NonEmpty Blocking) ->
     Weighed
-weighing given filled failed =
+weighing given moving filled failed =
     Weighed
-        { weRefusals = judge book <> map takenTwice (gnTwice generated) <> confused <> undone <> stillBought
-        , weConfused = confused
+        { weRefusals = judge book <> map takenTwice (gnTwice generated) <> unmoved <> confused <> undone <> stillBought
+        , weConfused = unmoved <> confused
         , weBlocked = unmade
         , weUndone = M.mapMaybeWithKey (\variant _ -> madeToday variant) unmade
         , wePlan =
             RecipePlan
-                { plWritten = if M.null filesChanged && M.null madeChanged then Nothing else Just RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeChanged}
+                { plWritten = if M.null filesChanged && M.null madeChanged then Nothing else Just Transfer{tnWritten = RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeChanged}, tnMoved = M.map (KeptOut . kgProcess) keptOut <> M.fromList [(ref, TakenOver) | ref <- M.elems takenOver]}
                 , plReport =
                     RecipesReport
                         { rtFiles = bookTexts book
-                        , rtMade = M.filter (`S.notMember` madeBefore) ready
+                        , rtMade = M.filter (`S.notMember` (madeBefore <> M.keysSet (mvTaken moving))) ready
                         , rtRemoved = removed
+                        , rtTaken = takenOver
+                        , rtKept = M.filter (`M.member` keptOut) leaving
                         , rtReady = []
-                        , rtBlocked = M.mapMaybe (NE.nonEmpty . NE.filter (not . already)) blocked
+                        , rtBlocked = M.mapMaybe (NE.nonEmpty . NE.filter (not . relied)) blocked
                         , rtUncounted = gnUncounted generated
                         , rtLost = fiLost filled
                         , rtElsewhere = fiElsewhere filled
                         , rtSeveral = fiSeveral filled
                         , rtChanged = fiChanged filled
-                        , rtWarnings = fiWarnings filled <> uncheckedExceptions book <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems notFoundWhy, why `M.notMember` blocked]
+                        , rtWarnings = fiWarnings filled <> uncheckedExceptions book <> unsaid <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems notFoundWhy, why `M.notMember` blocked]
                         }
                 }
         }
@@ -366,7 +435,7 @@ weighing given filled failed =
     filesChanged = changesFrom (bookTexts (rsBook kept)) (bookTexts book)
 
     named :: Map Variant (Either (NonEmpty Blocking) Named)
-    named = namesOf (contextOf given book) kept book
+    named = namesOf (contextOf given book) (madeBefore <> M.keysSet (mvTaken moving)) book
 
     keptVariants :: Map Variant ProcessRef
     keptVariants = M.fromList (madeVariants kept)
@@ -385,8 +454,37 @@ weighing given filled failed =
     already :: Variant -> Bool
     already = isJust . madeToday
 
-    removed :: Map Variant ProcessRef
-    removed = M.filterWithKey (\variant ref -> ref `S.notMember` called && not (already variant)) keptVariants
+    -- What a write may not undo: what the model makes today, and what is written by hand and would be made by it.
+    relied :: Variant -> Bool
+    relied variant = already variant || or [naRef one `M.member` mvTaken moving | Just (Right one) <- [M.lookup variant named]]
+
+    leaving, removed :: Map Variant ProcessRef
+    leaving = M.filterWithKey (\variant ref -> ref `S.notMember` called && not (already variant)) keptVariants
+    removed = M.filter (`M.notMember` mvKept moving) leaving
+
+    keptOut :: Map ProcessRef Keeping
+    keptOut = M.restrictKeys (mvKept moving) (S.fromList (M.elems leaving))
+
+    takenOver :: Map Variant ProcessRef
+    takenOver = M.filter (`M.member` mvTaken moving) ready
+
+    unmoved :: [Text]
+    unmoved =
+        ["take_over, " <> processRefText ref <> ": no variant of the model makes a process of this name, this place, this product and this unit: " <> processName act | (ref, act) <- M.toAscList (M.withoutKeys (mvTaken moving) called)]
+            <> ["keep, " <> processRefText ref <> ": the model still makes this process after the write, so it stays the model's: " <> processName (kgActivity one) | (ref, one) <- M.toAscList (M.difference (mvKept moving) keptOut)]
+
+    -- What the person wrote on a process that the model does not state.
+    unsaid :: [Text]
+    unsaid =
+        [ processName act <> " is made by the model from now on, which does not state " <> listed (NE.toList what) <> " it had"
+        | ref <- M.elems takenOver
+        , Just act <- [M.lookup ref (mvTaken moving)]
+        , Just one <- [M.lookup ref madeAs]
+        , Just what <- [NE.nonEmpty (lostBetween act one)]
+        ]
+
+    madeAs :: Map ProcessRef Activity
+    madeAs = M.fromList [(gpProcess one, gpActivity one) | one <- M.elems (gnReady generated)]
 
     notFoundWhy :: Map (Either SupplierKey FlowKey) Blocking
     notFoundWhy = M.union (M.mapKeysMonotonic Left (fiMissingSuppliers filled)) (M.mapKeysMonotonic Right (fiMissingFlows filled))
@@ -434,34 +532,74 @@ weighing given filled failed =
     undone =
         [ blockingText why <> ". What is already made would be lost: " <> listed (map askedFor (toList made))
         | (why, variants) <- M.toAscList blocked
-        , Just made <- [NE.nonEmpty (NE.filter already variants)]
+        , Just made <- [NE.nonEmpty (NE.filter relied variants)]
         ]
 
     confused :: [Text]
     confused =
-        [ listed names <> " have one identifier"
+        [ listed names <> " have one identifier" <> (if M.member key byHand && length variants == 1 then takeable (uncurry ProcessRef key) else "")
         | (key, variants) <- M.toAscList (groupInOrder [(productKey (naRef one), variant) | (variant, Right one) <- M.toAscList named])
         , let names = [processName act | Just act <- [M.lookup key byHand]] <> map askedFor (toList variants)
         , length names > 1
         ]
 
     byHand :: ActivityMap
-    byHand = M.withoutKeys (heldRows db) (S.map productKey madeBefore)
+    byHand = M.withoutKeys (heldRows db) (S.map productKey ((madeBefore S.\\ M.keysSet keptOut) <> M.keysSet (mvTaken moving)))
+
+    takeable :: ProcessRef -> Text
+    takeable ref = case movingIn db (filesAlone M.empty){raTakeOver = [processRefText ref]} of
+        Success _ -> ": for the model to make this process from now on, give " <> processRefText ref <> " in take_over"
+        Failure _ -> ""
 
     stillBought :: [Text]
     stillBought =
-        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (map (processName . rowActivity) (toList buyers)))
+        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (map (processName . rowActivity) (toList buyers))) <> "; to leave it there as a process written by hand, give " <> processRefText ref <> " in keep"
         | (variant, ref) <- M.toAscList removed
-        , Just buyers <- [M.lookup ref (boughtByHand db (S.fromList (M.elems removed)))]
+        , Just buyers <- [M.lookup ref (buyersAmong writtenAfter (S.fromList (M.elems removed)))]
         ]
+
+    -- The lines of a process taken over leave with it, and those of a process kept stay.
+    writtenAfter :: [Row]
+    writtenAfter = filter (not . any (`M.member` mvTaken moving) . rowProducts) (rowsOf (writtenOf db)) <> [ProcessRow ref (kgActivity one) | (ref, one) <- M.toAscList keptOut]
+
+-- | What a process states that another version of it does not.
+lostBetween :: Activity -> Activity -> [Text]
+lostBetween before after =
+    ["the " <> what | (what, True) <- ofItself <> ofLines]
+  where
+    ofItself, ofLines :: [(Text, Bool)]
+    ofItself =
+        [ ("description", stated activityDescription)
+        , ("documentation", stated activityDocumentation)
+        , ("synonyms", stated activitySynonyms)
+        , ("classifications", stated activityClassification)
+        , ("dates", activityDates before /= noDates && activityDates before /= activityDates after)
+        , ("version", activityEdition before /= noEdition && activityEdition before /= activityEdition after)
+        , ("quality ratings", activityQuality before /= noQualityRating && activityQuality before /= activityQuality after)
+        , ("parameters", not (M.null (activityParameters before)))
+        ]
+    ofLines =
+        [ ("comments of its lines", not (all (`elem` mapMaybe exchangeComment (exchanges after)) (mapMaybe exchangeComment (exchanges before))))
+        , ("formulas of its lines", any (isJust . exchangeFormula) (exchanges before))
+        , ("uncertainty of its lines", any uncertain (exchanges before))
+        ]
+
+    stated :: (Eq a, Monoid a) => (Activity -> a) -> Bool
+    stated part = part before /= mempty && part before /= part after
+
+    uncertain :: Exchange -> Bool
+    uncertain line = isJust (exchangeSpread line) || isJust (exchangePedigree line)
 
 -- | The processes written by hand that buy directly from these.
 boughtByHand :: Database -> Set ProcessRef -> Map ProcessRef (NonEmpty Row)
-boughtByHand db sellers =
+boughtByHand db = buyersAmong (rowsOf (writtenOf db))
+
+buyersAmong :: [Row] -> Set ProcessRef -> Map ProcessRef (NonEmpty Row)
+buyersAmong rows sellers =
     groupInOrder
         [ (ref, row)
         | not (S.null sellers)
-        , row <- rowsOf (writtenOf db)
+        , row <- rows
         , line <- nonPlainExchanges (rowActivity row)
         , Just supplier <- [exchangeActivityLinkId line]
         , let ref = ProcessRef supplier (exchangeFlowId line)
@@ -492,8 +630,13 @@ data Named = Named
     }
 
 -- | Every variant of a model, under the identifier it was made under or the one its texts give.
-namesOf :: AuthorContext -> Recipes -> RecipeBook -> Map Variant (Either (NonEmpty Blocking) Named)
-namesOf context kept book = M.mapWithKey (\variant -> (>>= name (vrRecipe variant))) (described book)
+namesOf ::
+    AuthorContext ->
+    -- | The processes it makes already, or takes over
+    Set ProcessRef ->
+    RecipeBook ->
+    Map Variant (Either (NonEmpty Blocking) Named)
+namesOf context known book = M.mapWithKey (\variant -> (>>= name (vrRecipe variant))) (described book)
   where
     name :: RecipeName -> Described -> Either (NonEmpty Blocking) Named
     name recipe texts = case lookupUnit units (dsUnit texts) of
@@ -507,7 +650,7 @@ namesOf context kept book = M.mapWithKey (\variant -> (>>= name (vrRecipe varian
     units = unitsOf context
 
     recorded :: Maybe (NonEmpty ProcessRef)
-    recorded = NE.nonEmpty (map snd (madeVariants kept))
+    recorded = NE.nonEmpty (S.toAscList known)
 
 -- ---------------------------------------------------------------------------
 -- Where the suppliers are looked for
@@ -553,8 +696,8 @@ data Offer = Offer
     -- ^ The variant of this model that makes it, or the process already there.
     }
 
-marketOf :: WriteContext -> Recipes -> RecipeBook -> Market
-marketOf given kept sent =
+marketOf :: WriteContext -> Moving -> Recipes -> RecipeBook -> Market
+marketOf given moving kept sent =
     Market
         { mkContext = context
         , mkUnitsHeld = dbUnits db
@@ -562,7 +705,7 @@ marketOf given kept sent =
         , mkBackgrounds = M.fromList [(nameOf one, sellerOf (In (nameOf one)) (const True) (bgDatabase one)) | one <- wcBackgrounds given]
         , mkIndexes = indexes
         , mkBought = map DatabaseName (dbDependsOn db) <> map nameOf (wcBackgrounds given)
-        , mkVariants = variantsOffered context kept sent
+        , mkVariants = variantsOffered context (madeRefs <> M.keysSet (mvTaken moving)) sent
         , mkStandings = standings indexes written kept{rsBook = sent}
         }
   where
@@ -578,9 +721,12 @@ marketOf given kept sent =
     nameOf :: Background -> DatabaseName
     nameOf = DatabaseName . idbName . bgIndex
 
-    -- What the kept model makes goes with it: only what the sent one makes can be bought.
+    madeRefs :: Set ProcessRef
+    madeRefs = S.fromList (map snd (madeVariants kept))
+
+    -- What the kept model makes goes with it: only what the sent one makes can be bought, and what this write leaves written by hand.
     written :: ActivityMap
-    written = M.withoutKeys (heldRows db) (S.fromList (map (productKey . snd) (madeVariants kept)))
+    written = M.withoutKeys (heldRows db) (S.map productKey ((madeRefs S.\\ M.keysSet (mvKept moving)) <> M.keysSet (mvTaken moving)))
 
 {- | What the model is written in: the units of the database, those of the ones it
 buys from, and those its recipes and its flows state.
@@ -594,10 +740,10 @@ contextOf given sent = withStatedUnits stated (editingContext (wcUnits given) (w
 unitsOf :: AuthorContext -> UnitTable
 unitsOf context = unitTable (acUnitConfig context) (dbUnits (acDb context))
 
-variantsOffered :: AuthorContext -> Recipes -> RecipeBook -> [Offer]
-variantsOffered context kept sent =
+variantsOffered :: AuthorContext -> Set ProcessRef -> RecipeBook -> [Offer]
+variantsOffered context known sent =
     [ Offer{ofRef = naRef one, ofWords = SupplierWords{swProcess = iwProcess said, swPlace = iwPlace said, swProduct = iwProduct said, swUnit = iwUnit said, swDatabase = Here}, ofFrom = Left variant}
-    | (variant, Right one) <- M.toAscList (namesOf context kept sent)
+    | (variant, Right one) <- M.toAscList (namesOf context known sent)
     , let said = naWords one
     ]
 

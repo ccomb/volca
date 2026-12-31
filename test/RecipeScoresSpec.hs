@@ -28,7 +28,7 @@ import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange
 import Database.Edit (RecipesSent (..), WriteVerb (..), databaseRecipes, refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (nothingStated)
 import Database.Manager (CollectionName (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, getMergedUnitConfig, loadDatabase, mkDepSolverLookup)
-import Database.RecipeWrite (RecipesReport (..))
+import Database.RecipeWrite (RecipesReport (..), filesAlone)
 import Database.Upload (WritableFormat, writableKeyword)
 import FlowFactorsSpec (carbonDioxideIn, envOf, methodNamed)
 import Impact (checkSolution)
@@ -109,7 +109,7 @@ counted :: MethodCollection
 counted = MethodCollection [methodNamed 1 "Climate change" "kg CO2 eq" [(carbonDioxideIn "kg" warming){mcfFlowRef = n2oId, mcfFlowName = "Dinitrogen monoxide"}]] [] [] noFlowUnits noPackageFlows
 
 writeModel :: DatabaseManager -> IO ()
-writeModel manager = built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just sentFiles}
+writeModel manager = built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stAsked = filesAlone (M.map Just sentFiles)}
 
 -- | The three processes the model makes, each amount computed by its author. The farms come first, for the ginning to buy from.
 writeByHand :: DatabaseManager -> IO ()

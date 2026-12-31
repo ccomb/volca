@@ -49,7 +49,7 @@ module API.DatabaseHandlers (
     readRecipesHandler,
     writeRecipesHandler,
     recipesToAPI,
-    recipesSent,
+    recipesAsked,
     flowsReportToAPI,
     databaseHistoryHandler,
     databaseHistoryToAPI,
@@ -261,7 +261,7 @@ import Data.Aeson (Value)
 import qualified Data.Aeson as A
 import qualified Data.Aeson.KeyMap as KM
 import Data.Char (toLower)
-import Data.Foldable (toList)
+import Data.Foldable (fold, toList)
 import Data.Indexing (repeated)
 import Data.Int (Int32)
 import Data.JournalFile (Author (..), Origin, Source, channelCode, withoutAuthors)
@@ -423,7 +423,7 @@ import Database.Manager (
 import qualified Database.Quality as Quality
 import Database.Recipe (Blocking (..), Uncounted (..), notCountedText)
 import Database.RecipeFile (DatabaseName (..), FileName (..), FlowKey (..), LineName (..), RecipeName (..), RowKey (..), SupplierKey (..), Variant (..))
-import Database.RecipeWrite (Changed (chAfter, chBefore, chDatabase, chKey), RecipesReport (..))
+import Database.RecipeWrite (Changed (chAfter, chBefore, chDatabase, chKey), RecipesAsked (..), RecipesReport (..))
 import Database.RelinkMapping (readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution)
 import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveScenario, savedForExport)
@@ -1187,10 +1187,16 @@ writeRecipesHandler :: Text -> RecipesWriteRequest -> AppM RecipesAPI
 writeRecipesHandler dbName req = do
     guardMutation
     refuseUnlessGranted ReadInventory dbName
-    writeHandler (Right (rwqFiles req)) (statedFrom (rwqNote req) (rwqSource req)) (\manager origin stated files -> writeRecipes manager dbName origin (recipesSent stated files)) recipesToAPI
+    writeHandler (Right (rwqFiles req)) (statedFrom (rwqNote req) (rwqSource req)) (\manager origin stated files -> writeRecipes manager dbName origin RecipesSent{stStated = stated, stAsked = recipesAsked files (rwqTakeOver req) (rwqKeep req)}) recipesToAPI
 
-recipesSent :: Stated -> M.Map Text (Maybe Text) -> RecipesSent
-recipesSent stated files = RecipesSent{stStated = stated, stFiles = M.mapKeysMonotonic FileName files}
+recipesAsked ::
+    M.Map Text (Maybe Text) ->
+    -- | The processes to take over
+    Maybe [Text] ->
+    -- | The processes to keep
+    Maybe [Text] ->
+    RecipesAsked
+recipesAsked files takeOver keep = RecipesAsked{raFiles = M.mapKeysMonotonic FileName files, raTakeOver = fold takeOver, raKeep = fold keep}
 
 recipesToAPI :: RecipesReport -> RecipesAPI
 recipesToAPI told =
@@ -1198,6 +1204,8 @@ recipesToAPI told =
         { rcaFiles = M.mapKeysMonotonic (\(FileName name) -> name) (rtFiles told)
         , rcaMade = map processOf (M.toAscList (rtMade told))
         , rcaRemoved = map processOf (M.toAscList (rtRemoved told))
+        , rcaTakenOver = map processOf (M.toAscList (rtTaken told))
+        , rcaKept = map processOf (M.toAscList (rtKept told))
         , rcaReady = map variantOf (rtReady told)
         , rcaBlocked = [BlockedAPI (blockingText reason) (map variantOf (NE.toList variants)) | (reason, variants) <- M.toAscList (rtBlocked told)]
         , rcaUncounted = map uncountedOf (rtUncounted told)

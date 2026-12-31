@@ -1608,6 +1608,12 @@ pProcessIdOrWhole = pProcessId{paramDesc = "Process ID (activityUUID_productUUID
 pMethodId :: Param
 pMethodId = Param "method_id" "string" Required "Impact category UUID; over MCP its name or short key ('cch') too, as list_methods gives them"
 
+pTakeOver :: Param
+pTakeOver = Param "take_over" "array" Optional "The process_ids of processes written by hand here that a row of the model makes from now on, under the same name, place, product and unit: each keeps its identifier and what buys it, and its lines become the model's. Without it, a row that would make one is refused."
+
+pKeep :: Param
+pKeep = Param "keep" "array" Optional "The process_ids of processes the model makes today and no more after this write (row removed or renamed, line of its own): each stays as a process written by hand, with its identifier, what buys it and the numbers it has now. Without it, they are removed."
+
 {- | The whole record instead of the short form an answer takes by default over
 MCP, for an assistant that edits rather than explains. The text says what the
 short form is.
@@ -2258,12 +2264,16 @@ params r = case r of
     TryRecipes ->
         [ pDatabase
         , Param "files" "object" Required "The files as write_recipes would take them: each name with its whole text, null for a file to remove, a file not named as it is."
+        , pTakeOver
+        , pKeep
         , Param "collection" "string" Required "The method collection to score with (list_methods names them)."
         , pVerbose "the scores by impact category, and only the lines that differ. The whole record has every line of each process before and after, and for each score what its chain adds without its sign, a database whose detail is not shown counting as one process."
         ]
     WriteRecipes ->
         [ pDatabase
         , Param "files" "object" Required "The files to write, each name with its whole text: recipes (.toml) and tables (.csv). null removes the file of that name, a file not named stays as it is, and {} makes the processes nothing blocks any more."
+        , pTakeOver
+        , pKeep
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]
