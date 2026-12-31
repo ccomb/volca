@@ -238,12 +238,12 @@ movingIn db asked = Moving <$> (M.fromList <$> traverse taken (nubOrd (raTakeOve
   where
     taken :: Text -> Checked (ProcessRef, Activity)
     taken named = case resolveRow db named of
-        Nothing -> refused "take_over" named "this database holds no such process"
-        Just (MadeRow made) -> refused "take_over" named (askedFor (mbVariant made) <> " makes it already")
-        Just (WrittenRow (WholeRow _ _)) -> refused "take_over" named "a process of several products is not made by a model"
+        Nothing -> refused "take over" named "this database holds no such process"
+        Just (MadeRow made) -> refused "take over" named (askedFor (mbVariant made) <> " makes it already")
+        Just (WrittenRow (WholeRow _ _)) -> refused "take over" named "a process of several products is not made by a model"
         Just (WrittenRow (ProcessRow ref act))
-            | prActivity ref `M.member` dbBlocks db -> refused "take_over" named "a process of several products is not made by a model"
-            | not (writtenHere ref act) -> refused "take_over" named "it was read from the files of this database, and only a process written here can be taken over"
+            | prActivity ref `M.member` dbBlocks db -> refused "take over" named "a process of several products is not made by a model"
+            | not (writtenHere ref act) -> refused "take over" named "it was read from the files of this database, and only a process written here can be taken over"
             | otherwise -> pure (ref, act)
 
     kept :: Text -> Checked (ProcessRef, Keeping)
@@ -256,7 +256,7 @@ movingIn db asked = Moving <$> (M.fromList <$> traverse taken (nubOrd (raTakeOve
             Nothing -> refused "keep" named "the model does not describe it any more"
 
     refused :: Text -> Text -> Text -> Checked a
-    refused list named why = failure (list <> ", " <> named <> ": " <> why)
+    refused list named why = failure (list <> " " <> named <> ": " <> why)
 
 -- | What a write puts in the database, 'Nothing' when it changes nothing, and what the person is told.
 data RecipePlan = RecipePlan
@@ -470,8 +470,8 @@ weighing given moving filled failed =
 
     unmoved :: [Text]
     unmoved =
-        ["take_over, " <> processRefText ref <> ": no variant of the model makes a process of this name, this place, this product and this unit: " <> processName act | (ref, act) <- M.toAscList (M.withoutKeys (mvTaken moving) called)]
-            <> ["keep, " <> processRefText ref <> ": the model still makes this process after the write, so it stays the model's: " <> processName (kgActivity one) | (ref, one) <- M.toAscList (M.difference (mvKept moving) keptOut)]
+        ["take over " <> processRefText ref <> ": no variant of the model makes a process of this name, this place, this product and this unit: " <> processName act | (ref, act) <- M.toAscList (M.withoutKeys (mvTaken moving) called)]
+            <> ["keep " <> processRefText ref <> ": the model still makes this process after the write, so it stays the model's: " <> processName (kgActivity one) | (ref, one) <- M.toAscList (M.difference (mvKept moving) keptOut)]
 
     -- What the person wrote on a process that the model does not state.
     unsaid :: [Text]

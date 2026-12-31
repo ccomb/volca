@@ -157,9 +157,9 @@ keepSpec = describe "keep" $ do
             handWritten manager [weaving ginningIn]
             let weavingRef = ProcessRef (authoredActivityUUID "Weaving" "FR") (authoredProductUUID "Weaving" "kg")
                 keeping ref = (filesAlone (M.map Just chainFiles)){raKeep = [processRefText ref]}
-            refused manager (keeping farmIn) `shouldReturn` ["keep, " <> processRefText farmIn <> ": the model still makes this process after the write, so it stays the model's: seed cotton production, IN organic (IN)"]
-            refused manager (keeping weavingRef) `shouldReturn` ["keep, " <> processRefText weavingRef <> ": no variant of the model makes it: it is there already as it was written"]
-            refused manager (keeping diggerRef) `shouldReturn` ["keep, " <> processRefText diggerRef <> ": this database holds no such process"]
+            refused manager (keeping farmIn) `shouldReturn` ["keep " <> processRefText farmIn <> ": the model still makes this process after the write, so it stays the model's: seed cotton production, IN organic (IN)"]
+            refused manager (keeping weavingRef) `shouldReturn` ["keep " <> processRefText weavingRef <> ": no variant of the model makes it: it is there already as it was written"]
+            refused manager (keeping diggerRef) `shouldReturn` ["keep " <> processRefText diggerRef <> ": this database holds no such process"]
 
     it "keeps what a process buys from a database that is gone, before or after, and finds it again when it comes back" $
         forM_ [(sending' keepingBoth, withoutBackground), (withoutBackground, sending' keepingBoth)] $ \(once, next) ->
@@ -232,10 +232,10 @@ takeOverSpec = describe "take_over" $ do
                 weavingRef = ProcessRef (authoredActivityUUID "Weaving" "FR") (authoredProductUUID "Weaving" "kg")
                 taking ref = (filesAlone M.empty){raTakeOver = [processRefText ref]}
             handWritten manager [weaving ginningIn, press]
-            refused manager (taking weavingRef) `shouldReturn` ["take_over, " <> processRefText weavingRef <> ": no variant of the model makes a process of this name, this place, this product and this unit: Weaving (FR)"]
-            refused manager (taking farmIn) `shouldReturn` ["take_over, " <> processRefText farmIn <> ": the recipe farm for IN organic makes it already"]
-            refused manager (taking (pressed "oil")) `shouldReturn` ["take_over, " <> processRefText (pressed "oil") <> ": a process of several products is not made by a model"]
-            refused manager (taking diggerRef) `shouldReturn` ["take_over, " <> processRefText diggerRef <> ": this database holds no such process"]
+            refused manager (taking weavingRef) `shouldReturn` ["take over " <> processRefText weavingRef <> ": no variant of the model makes a process of this name, this place, this product and this unit: Weaving (FR)"]
+            refused manager (taking farmIn) `shouldReturn` ["take over " <> processRefText farmIn <> ": the recipe farm for IN organic makes it already"]
+            refused manager (taking (pressed "oil")) `shouldReturn` ["take over " <> processRefText (pressed "oil") <> ": a process of several products is not made by a model"]
+            refused manager (taking diggerRef) `shouldReturn` ["take over " <> processRefText diggerRef <> ": this database holds no such process"]
 
     it "refuses to take over a process that a check of the model holds back" $
         withEmptyModel $ \manager -> do
