@@ -24,7 +24,7 @@ import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange
 import Database.Block (processName, rowActivity)
 import Database.Edit (RecipesSent (..), WriteVerb (..), refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (nothingStated)
-import Database.Manager (CollectionName (..), DatabaseManager (..), LoadedDatabase (..), loadDatabase, unloadDatabase)
+import Database.Manager (CollectionName (..), DatabaseManager (..), LoadedDatabase (..), asideFor, carryTables, loadDatabase, unloadDatabase)
 import Database.Recipe (Blocking (..))
 import Database.RecipeFile (FileName, RecipeName (..), RowKey (..), Variant (..))
 import FlowFactorsSpec (carbonDioxideIn, methodNamed)
@@ -110,6 +110,22 @@ spec = describe "a change of a process model, tried" $ do
     it "scores two variants that buy from each other" $
         sameAsWritten counted mills (changed "mill.csv" "south,north,0.1,2" "south,north,0.1,3" mills)
             `shouldReturn` [("mill for north", "changes"), ("mill for south", "changes")]
+
+    it "reads the tables of factors of the loaded database only where the factors meet the same flows" $
+        withCreated apart $ \manager held -> do
+            writeModel manager
+            loaded <- maybe (fail "the model is not loaded") pure . M.lookup "model" =<< readTVarIO (dmLoadedDbs manager)
+            atomically (modifyTVar' (dmLoadedMethods manager) (M.insert "counted" counted))
+            let db = ldDatabase loaded
+                carries other = do
+                    aside <- asideFor manager "model" loaded{ldDatabase = other}
+                    carryTables manager aside "model" (CollectionName "counted")
+            length (dbBioFlows (ldDatabase held)) `shouldSatisfy` (< length (dbBioFlows db))
+            carries db{dbActivities = mempty} `shouldReturn` True
+            carries (ldDatabase held){dbSynonymDB = dbSynonymDB db, dbUnits = dbUnits db, dbDependsOn = dbDependsOn db} `shouldReturn` False
+            carries db{dbUnits = M.empty} `shouldReturn` False
+            carries db{dbDependsOn = "clothes" : dbDependsOn db} `shouldReturn` False
+            carries db{dbSynonymDB = Nothing} `shouldReturn` False
 
     it "names the processes written by hand that buy from one that changes" $
         withCreated apart $ \manager _ -> do
@@ -262,9 +278,9 @@ trying manager files = do
 asked :: M.Map FileName Text -> TrialAsked
 asked files = TrialAsked{taDatabase = "model", taFiles = M.map Just files, taCollection = CollectionName "counted", taMethods = mcMethods counted, taLimit = const Nothing}
 
--- | One method that counts the methane too, under its name.
+-- | One method that counts the methane too, under its name. Its factor by place is what makes a flow its tables do not know count for zero.
 inBothGases :: MethodCollection
-inBothGases = counted{mcMethods = [methodNamed 1 "Climate change" "kg CO2 eq" (n2o warming Nothing <> [(carbonDioxideIn "kg" 28){mcfFlowName = "Methane"}])]}
+inBothGases = counted{mcMethods = [methodNamed 1 "Climate change" "kg CO2 eq" (n2o warming Nothing <> n2o 3 (Just "IN") <> [(carbonDioxideIn "kg" 28){mcfFlowName = "Methane"}])]}
 
 -- | One method whose factor depends on where it is emitted.
 byPlace :: MethodCollection

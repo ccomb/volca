@@ -58,6 +58,7 @@ module Database.Manager (
     relinkDatabase,
     linkedAgain,
     asideFor,
+    carryTables,
     RelinkOutcome (..),
     relinkSummary,
     withRuntime,
@@ -2316,6 +2317,44 @@ asideFor manager dbName tried = do
     -- What is being built is awaited by those who asked the engine for it, and by nobody here.
     ownTables :: VersionedCache k a -> STM (VersionedCache k a)
     ownTables cache = VersionedCache <$> (newTVar =<< readTVar (vcBuilt cache)) <*> newTVar M.empty
+
+{- | Give a manager made by 'asideFor' the tables of a collection that the engine
+has for the loaded database. Only the weights depend on its processes, and they
+are summed again over the one tried. Nothing is given, and the answer is False,
+when the two databases do not offer the factors the same flows: a flow the
+tables do not know would count as zero.
+-}
+carryTables :: DatabaseManager -> DatabaseManager -> Text -> CollectionName -> IO Bool
+carryTables manager aside dbName collection = do
+    held <- fmap ldDatabase <$> getDatabase manager dbName
+    tried <- fmap ldDatabase <$> getDatabase aside dbName
+    maybe (pure False) (uncurry carried) ((,) <$> held <*> tried)
+  where
+    carried :: Database -> Database -> IO Bool
+    carried held tried = do
+        sameSynonyms <- (==) <$> traverse identityOf (dbSynonymDB held) <*> traverse identityOf (dbSynonymDB tried)
+        let same = sameSynonyms && sameFlows held tried
+        when same $ do
+            methods <- maybe [] mcMethods <$> getMethodCollection manager (unCollectionName collection)
+            void (acrossCapabilities (carryOne held tried) methods)
+        pure same
+
+    sameFlows :: Database -> Database -> Bool
+    sameFlows held tried =
+        dbDependsOn held == dbDependsOn tried
+            && dbUnits held == dbUnits tried
+            && dbBioFlows held == dbBioFlows tried
+            && flowsStatingPlace held == flowsStatingPlace tried
+
+    carryOne :: Database -> Database -> Method -> IO ()
+    carryOne held tried method = do
+        tables <- mapMethodToTablesCached manager dbName collection held method
+        basis <- matchBasis manager dbName collection held
+        units <- getMergedUnitConfig manager
+        version <- identityOf (dbBiosphereOrder tried)
+        weighed <- Control.Exception.evaluate (fillRegionalActivityWeights units (mbUnits basis) (mbFlows basis) tried (dmLocationHierarchy manager) tables)
+        let key = TablesKey{tkDatabase = dbName, tkCollection = collection, tkStanding = AsLoaded, tkMethods = methodId method}
+        atomically (modifyTVar' (vcBuilt (dmMethodTablesCache aside)) (M.insert key (BuiltFrom version weighed)))
 
 {- | Load the active reference data into the manager. Flow synonyms go through
 their own binary cache, which is what keeps 161K pairs under a second instead

@@ -28,6 +28,7 @@ import Control.Concurrent.MVar (withMVar)
 import Control.Concurrent.STM (readTVarIO)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
+import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (first)
@@ -58,7 +59,6 @@ import Database.RecipeFile (FileName, Variant)
 import Database.RecipeWrite (RecipesReport, Stopped (..), Tried (..), boughtByHand, tryRecipes)
 import EcoSpold.Common (acrossCapabilities)
 import Impact (PartScore (..), ProcessParts (..), checkSolution, processContributionsOf, scoreSolution, splitProcessParts, withheldDatabases)
-
 import Method.Types (Method (..))
 import Service (convertActivityForAPI)
 import SharedSolver (computeInventoryMatrixWithDepsCached)
@@ -247,6 +247,7 @@ computedAside manager asked loaded edited moved = do
     (db, solver) <- withRuntime name synonyms edited
     linked <- linkedAgain manager name loaded{ldDatabase = db, ldSharedSolver = solver}
     aside <- asideFor manager name loaded{ldDatabase = roDatabase linked, ldSharedSolver = solver}
+    void (carryTables manager aside name (taCollection asked))
     computedIn aside asked moved
   where
     name :: Text
