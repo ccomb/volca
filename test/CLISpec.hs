@@ -12,12 +12,13 @@ import System.Exit (ExitCode (..))
 import Test.Hspec
 
 import API.Types.Database (FlowsLike (..))
-import CLI.Client (ClientEnv (..), ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), RemoteConfig (..), apiGet, buildQuery, contributionPath, dbPath, exportAsk, exportWarnings, jsonReply, newClientManager, remoteConfig, requireWire, resolveImpactTarget)
+import API.Types.Recipes (RecipesTryRequest (..), RecipesWriteRequest (..))
+import CLI.Client (ClientEnv (..), ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), RemoteConfig (..), apiGet, buildQuery, contributionPath, dbPath, exportAsk, exportWarnings, jsonReply, movedFields, newClientManager, remoteConfig, requireWire, resolveImpactTarget)
 import CLI.Command (missingDatabase)
 import CLI.Parser (cliParserInfo)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), defaultConfig)
-import Data.Aeson (object, (.=))
+import Data.Aeson (eitherDecode, encode, object, (.=))
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Either (fromLeft, isLeft, isRight)
@@ -218,6 +219,11 @@ spec = do
         it "parses `database edit-exchanges DB --process-id PID --from FILE`" $ do
             cmd <- parseCmd ["database", "edit-exchanges", "mine", "--process-id", "a_b", "--from", "edits.json"]
             cmd `shouldBe` Database (DbEditExchanges (DbActivityArgs "mine" "a_b" "edits.json"))
+
+        it "names the processes that change sides as the engine reads them, in a write and in a trial" $ do
+            let said = "files" .= object ["place.csv" .= ("place\nIN\n" :: T.Text)] : movedFields (MovedIds ["a_b"] ["c_d"])
+            fmap (\sent -> (rwqTakeOver sent, rwqKeep sent)) (eitherDecode (encode (object said))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
+            fmap (\sent -> (rtqTakeOver sent, rtqKeep sent)) (eitherDecode (encode (object (("collection" .= ("EF 3.1" :: T.Text)) : said)))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
 
         it "parses `database recipes get NAME FOLDER`, which writes over nothing unless forced" $ do
             parseCmd ["database", "recipes", "get", "mydb", "here"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") KeepDiffering)

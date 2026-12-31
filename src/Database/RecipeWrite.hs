@@ -548,12 +548,12 @@ weighing given moving filled failed =
 
     takeable :: ProcessRef -> Text
     takeable ref = case movingIn db (filesAlone M.empty){raTakeOver = [processRefText ref]} of
-        Success _ -> ": for the model to make this process from now on, give " <> processRefText ref <> " in take_over"
+        Success _ -> ": for the model to make this process from now on, take over " <> processRefText ref
         Failure _ -> ""
 
     stillBought :: [Text]
     stillBought =
-        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (map (processName . rowActivity) (toList buyers))) <> "; to leave it there as a process written by hand, give " <> processRefText ref <> " in keep"
+        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (map (processName . rowActivity) (toList buyers))) <> "; to leave it there as a process written by hand, keep " <> processRefText ref
         | (variant, ref) <- M.toAscList removed
         , Just buyers <- [M.lookup ref (buyersAmong writtenAfter (S.fromList (M.elems removed)))]
         ]

@@ -2411,7 +2411,7 @@ does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 170: the trial of a change of a process model, @recipes/try@, which
 scores what a write of these files would change without writing it, and the
-processes that change sides with a write, @take_over@ and @keep@, listed in
+processes that change sides with a write, @takeOver@ and @keep@, listed in
 @takenOver@ and @kept@;
 revision 169: the claim of a line whose supplier was found and recorded,
 @ClaimRecorded@, with the identifier of that supplier and the database it was

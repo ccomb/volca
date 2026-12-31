@@ -4274,7 +4274,7 @@ class Client:
     @staticmethod
     def _moved(take_over: Sequence[str], keep: Sequence[str]) -> dict[str, list[str]]:
         """The processes that change sides with a write of a process model, left out when there is none."""
-        return {name: list(ids) for name, ids in (("take_over", take_over), ("keep", keep)) if ids}
+        return {name: list(ids) for name, ids in (("takeOver", take_over), ("keep", keep)) if ids}
 
     def database_history(self, *, db_name: str | None = None) -> list[dict]:
         """Every change made to the database, oldest first::

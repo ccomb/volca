@@ -1,5 +1,5 @@
 - **A process written by hand can join a process model, and one of the model can
-  leave it.** `take_over` names the processes written here that a row of the
+  leave it.** `take_over` (`takeOver` over HTTP) names the processes written here that a row of the
   model makes from now on, under the same name, place, product and unit.
   `keep` names those whose row leaves, to stay as processes written by hand with
   the numbers they have at that moment. Each keeps its identifier and what buys

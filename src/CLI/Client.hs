@@ -27,6 +27,7 @@ module CLI.Client (
     exportAsk,
     formatApiError,
     savedIn,
+    movedFields,
 ) where
 
 import API.Auth (headerPassword)
@@ -322,7 +323,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
 
 -- | Left out when empty: an engine that knows neither list takes the rest.
 movedFields :: MovedIds -> [Pair]
-movedFields moved = ["take_over" .= miTakeOver moved | not (null (miTakeOver moved))] <> ["keep" .= miKeep moved | not (null (miKeep moved))]
+movedFields moved = ["takeOver" .= miTakeOver moved | not (null (miTakeOver moved))] <> ["keep" .= miKeep moved | not (null (miKeep moved))]
 
 recipesPath :: DbFolder -> String
 recipesPath at = dbPath (dfDb at) ++ "/recipes"

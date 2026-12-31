@@ -149,7 +149,7 @@ keepSpec = describe "keep" $ do
         withEmptyModel $ \manager -> do
             writes manager sentFiles
             refused manager (filesAlone (M.map Just withoutOrganic)){raKeep = [processRefText ginningIn]}
-                `shouldReturn` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by cotton fibre production, ginning, IN organic (IN); to leave it there as a process written by hand, give " <> processRefText farmIn <> " in keep"]
+                `shouldReturn` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by cotton fibre production, ginning, IN organic (IN); to leave it there as a process written by hand, keep " <> processRefText farmIn]
 
     it "refuses one that the model still makes, one written by hand, and one that is not there" $
         withEmptyModel $ \manager -> do
@@ -209,7 +209,7 @@ takeOverSpec = describe "take_over" $ do
             handWritten manager [byHand]
             handWritten manager [weaving farmIn]
             asIs <- refused manager (filesAlone (M.map Just sentFiles))
-            asIs `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier: for the model to make this process from now on, give " <> processRefText farmIn <> " in take_over"]
+            asIs `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier: for the model to make this process from now on, take over " <> processRefText farmIn]
             told <- sending manager (filesAlone (M.map Just sentFiles)){raTakeOver = [processRefText farmIn]}
             (M.elems (rtTaken told), M.elems (rtMade told)) `shouldBe` ([farmIn], [minted "farm" "TR conventional", ginningIn])
             rtWarnings told `shouldBe` ["seed cotton production, IN organic (IN) is made by the model from now on, which does not state the description and the comments of its lines it had"]

@@ -553,9 +553,9 @@ planRecipesSpec = do
 
         it "refuses to rename or to remove a process that one written by hand buys, naming it" $ do
             db <- held >>= buying "Weaving" (minted "farm" "IN organic")
-            refusals (beside db) renamed `shouldBe` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by Weaving (FR); to leave it there as a process written by hand, give " <> processRefText (minted "farm" "IN organic") <> " in keep"]
+            refusals (beside db) renamed `shouldBe` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by Weaving (FR); to leave it there as a process written by hand, keep " <> processRefText (minted "farm" "IN organic")]
             sold <- held >>= buying "Spinning" (minted "ginning" "IN organic")
-            refusals (beside sold) withoutOrganic `shouldBe` ["the recipe ginning for IN organic cannot be removed or renamed: what it makes is bought by Spinning (FR); to leave it there as a process written by hand, give " <> processRefText (minted "ginning" "IN organic") <> " in keep"]
+            refusals (beside sold) withoutOrganic `shouldBe` ["the recipe ginning for IN organic cannot be removed or renamed: what it makes is bought by Spinning (FR); to leave it there as a process written by hand, keep " <> processRefText (minted "ginning" "IN organic")]
 
         it "removes a variant that nothing written buys" $ do
             db <- held
@@ -577,7 +577,7 @@ planRecipesSpec = do
                 `shouldBe` ["the recipe farm for IN organic and the recipe farm for TR conventional have one identifier"]
             let farm = minted "farm" "IN organic"
             own <- built (insertActivities fixtureUnits [inserted farm (activityMaking "seed cotton production, IN organic" farm){activityLocation = "IN"}] homeDb)
-            refusals (beside own) sentFiles `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier: for the model to make this process from now on, give " <> processRefText farm <> " in take_over"]
+            refusals (beside own) sentFiles `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier: for the model to make this process from now on, take over " <> processRefText farm]
 
         it "says what is counted nowhere, with the reason written" $ do
             (_, told) <- writing (beside emptyDb) (changed "fertiliser.csv" "compost,compost" "compost,none: grown on site" (changed "suppliers.csv" "compost,background,compost production,IN,compost,kg,,,\n" "" sentFiles))

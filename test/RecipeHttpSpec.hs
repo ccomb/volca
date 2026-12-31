@@ -104,8 +104,10 @@ spec = describe "a process model over HTTP" $ do
             (KM.lookup "takenOver" told, KM.lookup "made" told) `shouldBe` (both, Just (toJSON ([] :: [Value])))
             again <- calling manager Nothing "write_recipes" ["files" .= named withoutOrganic, "keep" .= [farm, ginning]]
             KM.lookup "kept" again `shouldBe` both
-            fst <$> posting manager (("take_over" .= farm) : files chainFiles) `shouldReturn` 400
-            fst <$> posting manager (("takeOver" .= [farm]) : files chainFiles) `shouldReturn` 400
+            (_, taken) <- posting manager (("takeOver" .= [farm, ginning]) : files chainFiles)
+            moved "takenOver" taken `shouldBe` both
+            (misspelt, why) <- posting manager (("take_over" .= [farm]) : files chainFiles)
+            (misspelt, "unknown fields: [\"take_over\"]" `T.isInfixOf` body why) `shouldBe` (400, True)
 
     it "tries the same moves, in words an engine that knows none of them refuses" $
         withCounted $ \manager -> do
