@@ -55,6 +55,10 @@ module Database.Manager (
     unloadDatabase,
     memoryUse,
     relinkDatabase,
+    linkedAgain,
+    RelinkOutcome (..),
+    relinkSummary,
+    withRuntime,
     recordDependencies,
     relinkDatabaseWithMapping,
     RelinkResult (..),
@@ -4498,11 +4502,10 @@ relinkWithin manager dbName indexes persistedDeps reach = withLogScope dbName $ 
                 (LoadedToo, Settled _ _) -> ((`elem` pinnedDeps), KeepPin)
                 (PinnedOnly, _) -> ((`elem` pinnedDeps), KeepPin)
             otherIndexes = [idb | idb <- indexes, idbName idb /= dbName, candidate (idbName idb)]
-        synonymDB <- getMergedSynonymDB manager
-        unitConfig <- getMergedUnitConfig manager
+        inputs <- relinkInputs manager dbName loaded otherIndexes
         -- Forced here on purpose: the whole link computation must be done
         -- before the transaction below opens, never inside it.
-        let !outcome = relinkPlan (planInputs loaded otherIndexes synonymDB unitConfig pin)
+        let !outcome = relinkPlan inputs{riPersistedDeps = persistedDeps, riPin = pin}
             db' = roDatabase outcome
             loaded' = loaded{ldDatabase = db'}
         atomically (publishRelinked manager dbName loaded')
@@ -4517,31 +4520,47 @@ relinkWithin manager dbName indexes persistedDeps reach = withLogScope dbName $ 
         recordFound manager dbName (case pin of PinFromLinks -> dbDependsOn db'; KeepPin -> [])
         return (Right (roResult outcome))
 
-    planInputs :: LoadedDatabase -> [IndexedDatabase] -> SynonymDB -> UnitConversion.UnitConfig -> PinRule -> RelinkInputs
-    planInputs loaded otherIndexes synonymDB unitConfig pin =
+{- | The links of a database to its dependencies, computed as a relink computes
+them and published nowhere: an edit shows its database once it has them.
+-}
+linkedAgain :: DatabaseManager -> Text -> LoadedDatabase -> IO RelinkOutcome
+linkedAgain manager dbName loaded = do
+    indexes <- readTVarIO (dmIndexedDbs manager)
+    Control.Exception.evaluate . relinkPlan =<< relinkInputs manager dbName loaded [idb | name <- dbDependsOn (ldDatabase loaded), name /= dbName, Just idb <- [M.lookup name indexes]]
+
+{- | A relink against these indexes, within settled dependencies that the cache
+on disk already records. The indexes are taken in the order of their names: when
+two databases can answer a line, the order decides, and an edit must not choose
+otherwise than a load.
+-}
+relinkInputs :: DatabaseManager -> Text -> LoadedDatabase -> [IndexedDatabase] -> IO RelinkInputs
+relinkInputs manager dbName loaded indexes = do
+    synonymDB <- getMergedSynonymDB manager
+    unitConfig <- getMergedUnitConfig manager
+    pure
         RelinkInputs
             { riDbName = dbName
             , riDatabase = ldDatabase loaded
             , riContext =
                 (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (ldConfig loaded)))
-                    { lcIndexedDatabases = otherIndexes
+                    { lcIndexedDatabases = sortOn idbName indexes
                     , lcSupplierAliases = mappingAliases (ldSupplierMapping loaded)
                     }
-            , riPersistedDeps = persistedDeps
-            , riPin = pin
+            , riPersistedDeps = Nothing
+            , riPin = KeepPin
             }
 
-    relinkSummary :: RelinkResult -> String
-    relinkSummary result =
-        "Re-linked "
-            <> T.unpack dbName
-            <> ": "
-            <> show (rresUnresolvedBefore result)
-            <> " → "
-            <> show (rresUnresolvedAfter result)
-            <> " unresolved products ("
-            <> show (rresCrossDBLinks result)
-            <> " cross-DB links)"
+relinkSummary :: RelinkResult -> String
+relinkSummary result =
+    "Re-linked "
+        <> T.unpack (rresDbName result)
+        <> ": "
+        <> show (rresUnresolvedBefore result)
+        <> " → "
+        <> show (rresUnresolvedAfter result)
+        <> " unresolved products ("
+        <> show (rresCrossDBLinks result)
+        <> " cross-DB links)"
 
 {- | After a DB loads (or reloads), re-link every already-loaded DB that
 declares it as a dependency. This makes cross-DB linking converge

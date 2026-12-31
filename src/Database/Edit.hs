@@ -170,6 +170,8 @@ import Database.Manager (
     DatabaseManager (..),
     DepLoadResult,
     LoadedDatabase (..),
+    RelinkOutcome (..),
+    RelinkResult (..),
     authorContext,
     clearMethodMappingCacheForDb,
     deleteUpload,
@@ -180,13 +182,14 @@ import Database.Manager (
     getMergedSynonymDB,
     getMergedUnitConfig,
     journalsCarried,
+    linkedAgain,
     loadDatabase,
     managerGeographies,
     originalOf,
     parentOf,
     publishLoaded,
     recordDependencies,
-    relinkDatabase,
+    relinkSummary,
     scenariosHome,
     solverFor,
     supplierMappingPath,
@@ -194,6 +197,7 @@ import Database.Manager (
     unloadDatabase,
     uploadMetaToConfig,
     withReservedName,
+    withRuntime,
  )
 import Database.Rebuild (RecipesWritten, processKey, resolveProcess)
 import Database.RecipeFile (FileName, Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
@@ -204,8 +208,7 @@ import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
 import qualified Database.UploadedDatabase as UploadedDB
 import Method.FlowResolver (isFlowCache)
 import Parametric (editedParameters)
-import Progress (ProgressLevel (..), reportProgress)
-import qualified Search.BM25 as BM25
+import Progress (ProgressLevel (..), reportProgress, withLogScope)
 import Service (ActivityFilterCore (..), Exclusions, SearchFilter (..), SortOrder (..), activityMatches, idleExclusions, noExclusions, placeReading)
 import SubstanceRegistry (Cas (..))
 import Types (
@@ -238,7 +241,6 @@ import Types (
     flowCasIn,
     flowSubcompartment,
     getActivity,
-    initializeRuntimeFields,
     madeVariants,
     modelOf,
     noQualityRating,
@@ -1964,7 +1966,7 @@ The order is what makes an acknowledged edit durable:
      the author can act on comes from;
   3. append it to the database's journal, the commit point: it is the last
      step that can fail while nothing has been claimed yet;
-  4. install the result - fresh solver, registry swap, relink;
+  4. install the result - fresh solver, relink, registry swap;
   5. save the matrix cache, then stamp it with the journal it now holds.
 
 A crash before step 3 leaves nothing behind. A crash after it leaves an edit
@@ -2074,8 +2076,9 @@ guardDependents configs dbName loadedDbs
     made = foldMap (madeVariants . dbRecipes . ldDatabase) (M.lookup dbName loadedDbs)
 
 {- | Install the edited database: rebuilt runtime indexes, a fresh solver, the
-registry swap, and - for a database that has a journal - a matrix cache the
-next load can trust.
+links that rebuilding cleared, the registry swap, and - for a database that has
+a journal - a matrix cache the next load can trust. The swap comes once, with
+the links: a calculation asked meanwhile would be refused for want of them.
 -}
 commitMutation ::
     DatabaseManager ->
@@ -2086,29 +2089,26 @@ commitMutation ::
     IO MutationOutcome
 commitMutation manager dbName loaded edited home = do
     synonymDB <- getMergedSynonymDB manager
-    let withRuntime = BM25.addBM25Index (initializeRuntimeFields edited synonymDB)
-    solver <- solverFor dbName withRuntime
-    let loaded' = loaded{ldDatabase = withRuntime, ldSharedSolver = solver}
-    atomically $ publishLoaded manager dbName loaded'
-    clearMethodMappingCacheForDb manager dbName
-    warnings <- case home of
-        -- The transient path must not relink: 'relinkDatabase' saves the
-        -- matrix cache when links change, which would half-persist an edit
-        -- the caller is being told is memory-only. Say what that costs.
-        Nothing -> pure (unrelinkedWarnings edited)
+    (db, solver) <- withRuntime dbName synonymDB edited
+    let unlinked = loaded{ldDatabase = db, ldSharedSolver = solver}
+    case home of
+        -- An edit kept in memory only returns to what the files say at the next load, its links with it. Say what that costs.
+        Nothing -> do
+            published unlinked
+            pure MutationOutcome{moPersisted = False, moWarnings = unrelinkedWarnings edited}
         Just dir -> do
-            -- Rebuilding cleared the cross-database links; rebuild them against
-            -- the current dependency set before the cache records the result.
-            relinked <- relinkDatabase manager dbName
-            saved <- getDatabase manager dbName
-            mapM_ (Loader.saveCachedDatabaseWithMatrices dbName (dcPath (ldConfig loaded)) . ldDatabase) saved
+            outcome <- linkedAgain manager dbName unlinked
+            published unlinked{ldDatabase = roDatabase outcome}
+            when (rresLinksChanged (roResult outcome)) $
+                withLogScope dbName (reportProgress Info (relinkSummary (roResult outcome)))
+            Loader.saveCachedDatabaseWithMatrices dbName (dcPath (ldConfig loaded)) (roDatabase outcome)
             journalStamp dir >>= writeAppliedStamp dir
-            pure (either (\err -> ["the edit is saved, but relinking failed: " <> err]) (const []) relinked)
-    pure
-        MutationOutcome
-            { moPersisted = isJust home
-            , moWarnings = warnings
-            }
+            pure MutationOutcome{moPersisted = True, moWarnings = []}
+  where
+    published :: LoadedDatabase -> IO ()
+    published loaded' = do
+        atomically (publishLoaded manager dbName loaded')
+        clearMethodMappingCacheForDb manager dbName
 
 -- | What an edit kept in memory only costs: the cross-database links it cleared stay cleared until the next load.
 unrelinkedWarnings :: Database -> [Text]

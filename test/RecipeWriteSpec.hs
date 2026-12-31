@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Writing a process model into a database: what a write resolved, and the
@@ -5,7 +6,9 @@ database it gives.
 -}
 module RecipeWriteSpec (spec) where
 
-import Control.Monad (void)
+import Control.Concurrent.Async (wait, withAsync)
+import Control.Concurrent.STM (STM, atomically, modifyTVar', readTVar, readTVarIO, retry)
+import Control.Monad (mfilter, void)
 import Data.Aeson (Value (..), encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
@@ -29,16 +32,18 @@ import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.JournalFile (noOrigin)
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), FlowEdit (..), FlowRef (..), ResolvedInsert (..), authoredActivityUUID, authoredBioFlowUUID, authoredProductUUID, editingContext, validateAuthored)
 import Database.Block (productKey, rowProducts)
+import Database.CrossLinking (IndexedDatabase (..))
 import Database.Edit (DeleteOutcome (..), DeleteRequest (..), DeleteRun (..), FlowsReport (..), RecipesSent (..), WriteRefusal, WriteVerb (..), createDatabase, deleteActivitiesInDB, editFlows, refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (Refiling (..), filings, journalPath, nothingStated, readJournal)
 import Database.Line (Quantity (..), productFlowOf, productLine, recorded, supplierLine)
 import Database.Loader (GapEdge (..), GapReason (..), lostDemands)
-import Database.Manager (DatabaseManager, DependencyEdit (..), addDependencyToStaged, finalizeDatabase, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
+import Database.Manager (DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), RelinkOutcome (..), addDependencyToStaged, finalizeDatabase, linkedAgain, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), applyRecipes, insertActivities)
 import Database.Recipe (Blocking (..), Uncounted (..))
 import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierHome (..), SupplierKey, Variant (..), bookTexts, readBook)
 import Database.RecipeWrite
 import Database.UploadedDatabase (getDatabaseUploadsDir)
+import PackedLines (pack)
 import RecipeFixture
 import Service (noExclusions)
 import SubstanceRegistry (Cas (..), readCas)
@@ -742,6 +747,28 @@ writeRecipesSpec = describe "writeRecipes" $ do
             _ <- writing manager (coldStore "grid_in")
             M.map M.keys . rsMade . dbRecipes <$> heldModel manager `shouldReturn` M.fromList [("farm", ["IN organic", "TR conventional"]), ("ginning", ["IN organic", "TR conventional"]), ("store", ["north"])]
 
+    it "is seen by nobody without its links to the databases it buys from" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            links <- dbCrossDBLinks <$> heldModel manager
+            links `shouldSatisfy` (not . null)
+            shown <- withAsync (atomically (firstWith corrected manager)) $ \watching -> do
+                _ <- writing manager corrected
+                wait watching
+            map cdlSupplierActUUID (dbCrossDBLinks shown) `shouldMatchList` map cdlSupplierActUUID links
+
+    it "takes the same of two databases that hold a supplier, whichever was added first" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            model <- maybe (fail "the model is not loaded") pure . M.lookup "model" =<< readTVarIO (dmLoadedDbs manager)
+            atomically . modifyTVar' (dmIndexedDbs manager) $ \held -> maybe held (\one -> M.insert "copy" one{idbName = "copy"} held) (M.lookup "background" held)
+            let read' = ldDatabase model
+                linkedWith order = map cdlSourceDatabase . dbCrossDBLinks . roDatabase <$> linkedAgain manager "model" model{ldDatabase = read'{dbDependsOn = order, dbActivities = V.map byIdentifier (dbActivities read')}}
+            oneWay <- linkedWith ["copy", "background"]
+            otherWay <- linkedWith ["background", "copy"]
+            oneWay `shouldSatisfy` (not . null)
+            otherWay `shouldBe` oneWay
+
     it "refuses a database that is not there, and one that the engine only reads" $
         withEmptyModel $ \manager -> do
             nowhere <- writeRecipes manager "nowhere" noOrigin (sent sentFiles)
@@ -788,6 +815,22 @@ writeRecipesSpec = describe "writeRecipes" $ do
   where
     sent :: M.Map FileName Text -> RecipesSent
     sent files = RecipesSent{stStated = nothingStated, stFiles = M.map Just files}
+
+    -- As a file states it: the identifier of each supplier, and not the database that holds it.
+    byIdentifier :: Activity -> Activity
+    byIdentifier act = act{activityLines = pack [maybe one (\recorded' -> one{techSupplierClaim = ClaimById (rsActivity recorded')}) (claimedRecord =<< claimOf one) | one <- exchanges act]}
+
+    claimOf :: Exchange -> Maybe SupplierClaim
+    claimOf = \case
+        TechnosphereExchange{techSupplierClaim = claim} -> Just claim
+        BiosphereExchange{} -> Nothing
+        WasteExchange{} -> Nothing
+
+    -- The database as the engine first shows it with these files.
+    firstWith :: M.Map FileName Text -> DatabaseManager -> STM Database
+    firstWith files manager = do
+        held <- fmap ldDatabase . M.lookup "model" <$> readTVar (dmLoadedDbs manager)
+        maybe retry pure (mfilter ((== files) . bookTexts . rsBook . dbRecipes) held)
 
     sending :: DatabaseManager -> M.Map FileName Text -> IO (Either WriteRefusal RecipesReport)
     sending manager = writeRecipes manager "model" noOrigin . sent
