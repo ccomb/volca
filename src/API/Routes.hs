@@ -2417,7 +2417,8 @@ cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 170: the trial of a change of a process model, @recipes/try@, which
 scores what a write of these files would change without writing it, the
 processes that change sides with a write, @takeOver@ and @keep@, listed in
-@takenOver@ and @kept@, and @recipes/lines@, the lines of the recipe that a
+@takenOver@ and @kept@, a file of a process model sent as what it says, an
+object in place of its text, and @recipes/lines@, the lines of the recipe that a
 process is computed from, each with its formula and the cells it read;
 revision 169: the claim of a line whose supplier was found and recorded,
 @ClaimRecorded@, with the identifier of that supplier and the database it was

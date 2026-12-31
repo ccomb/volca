@@ -1,4 +1,5 @@
 {-# LANGUAGE DeriveFunctor #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- |
@@ -20,20 +21,26 @@ module Data.CsvText (
     setCells,
     withColumn,
     withoutMark,
+    Grid (..),
+    gridOf,
+    gridSaying,
 ) where
 
 import Control.Monad (void)
 import Data.Bifunctor (first)
+import Data.Functor ((<&>))
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Void (Void)
 import Text.Megaparsec
 import Text.Megaparsec.Char (char, string)
+
+import Data.Indexing (paired)
 
 type Parser = Parsec Void Text
 
@@ -164,3 +171,90 @@ cellOf :: Text -> Cell
 cellOf value
     | T.any (`elem` [',', '"', '\n', '\r']) value = Cell ("\"" <> T.replace "\"" "\"\"" value <> "\"") value
     | otherwise = Cell value value
+
+-- | What a table says: its columns, and its rows as wide as them.
+data Grid = Grid
+    { grColumns :: ![Text]
+    , grRows :: ![[Text]]
+    }
+    deriving (Eq, Show)
+
+gridOf :: CsvText -> Grid
+gridOf csv = Grid{grColumns = csvHeader csv, grRows = map alHeld (csvRows csv)}
+
+{- | The text of a table made to say this, each cell that says it already as it
+was written. A row is the one it was by what it says, else by its cell in this
+column, else the next one left. An empty text gives a new one.
+-}
+gridSaying :: Text -> Grid -> Text -> Either Text Text
+gridSaying key asked text = do
+    before <- if T.null (T.strip bare) then Right (CsvText (Row 1 [] lineEnd) []) else readCsv bare
+    let result = mark <> showCsv (parted (madeOf before))
+    if gridOf before == wanted
+        then Right text
+        else case readCsv result of
+            Right csv | gridOf csv == wanted -> Right result
+            Right _ -> Left "a row holds nothing"
+            Left why -> Left why
+  where
+    wanted :: Grid
+    wanted = Grid{grColumns = map T.strip (grColumns asked), grRows = map (map T.strip) (grRows asked)}
+
+    bare, mark, lineEnd :: Text
+    bare = withoutMark text
+    mark = T.take (T.length text - T.length bare) text
+    lineEnd = if T.isInfixOf crlf bare then crlf else "\n"
+
+    crlf :: Text
+    crlf = "\r\n"
+
+    -- Every row but the last one ends its line.
+    parted :: CsvText -> CsvText
+    parted csv = case reverse (ctRows csv) of
+        [] -> csv
+        final : others -> CsvText{ctHeader = ended (ctHeader csv), ctRows = reverse (final : map ended others)}
+
+    ended :: Row -> Row
+    ended row = if T.null (rwEnd row) then row{rwEnd = lineEnd} else row
+
+    madeOf :: CsvText -> CsvText
+    madeOf before = CsvText{ctHeader = (ctHeader before){rwCells = zipWith remade (grColumns wanted) (map (cellAt (ctHeader before)) places)}, ctRows = above <> concat (zipWith rowOf (grRows wanted) rows)}
+      where
+        (above, held) = withBlanks (ctRows before)
+
+        places :: [Maybe Int]
+        places = paired snd [Just] (grColumns wanted) (zip [0 ..] (csvHeader before)) <&> fmap fst
+
+        rows :: [Maybe (Row, [Row])]
+        rows = paired saidBy [Just, fmap pure . keyIn, const (Just [])] (grRows wanted) held
+
+        -- What a row says under the columns asked for.
+        saidBy :: (Row, [Row]) -> [Text]
+        saidBy (row, _) = map (maybe "" (T.strip . ceValue) . cellAt row) places
+
+        rowOf :: [Text] -> Maybe (Row, [Row]) -> [Row]
+        rowOf row = \case
+            Nothing -> [Row 0 (map cellOf row) lineEnd]
+            Just (one, blanks) -> one{rwCells = zipWith remade row (map (cellAt one) places <> repeat Nothing)} : blanks
+
+    keyIn :: [Text] -> Maybe Text
+    keyIn = lookup key . zip (grColumns wanted)
+
+    cellAt :: Row -> Maybe Int -> Maybe Cell
+    cellAt row place = place >>= \at -> listToMaybe (drop at (rwCells row))
+
+    remade :: Text -> Maybe Cell -> Cell
+    remade value = \case
+        Just cell | T.strip (ceValue cell) == value -> cell
+        _other -> cellOf value
+
+    -- The blank rows above the first, then each row with the blank ones below it.
+    withBlanks :: [Row] -> ([Row], [(Row, [Row])])
+    withBlanks all' = (first', go rest)
+      where
+        (first', rest) = span blank all'
+
+        go :: [Row] -> [(Row, [Row])]
+        go = \case
+            [] -> []
+            row : after -> let (blanks, others) = span blank after in (row, blanks) : go others

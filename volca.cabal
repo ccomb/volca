@@ -49,6 +49,7 @@ library
                      , App.Env
                      , App.Idle
                      , Data.CsvText
+                     , Data.TomlText
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
@@ -106,6 +107,7 @@ library
                      , Database.RelinkMapping
                      , Database.Recipe
                      , Database.RecipeFile
+                     , Database.RecipeSaid
                      , Database.RecipeWrite
                      , RecipeTrial
                      , Database.MatrixBuild
@@ -482,6 +484,7 @@ test-suite lca-tests
                      , CrossDBSubstitutionSpec
                      , GapReportSpec
                      , CsvTextSpec
+                     , TomlTextSpec
                      , CutoffsSpec
                      , ComputeWithCutoffsSpec
                      , LinkingReportSpec
@@ -496,6 +499,7 @@ test-suite lca-tests
                      , OlcaPackageFixture
                      , RecipeFixture
                      , RecipeFileSpec
+                     , RecipeSaidSpec
                      , RecipeSpec
                      , RecipeRebuildSpec
                      , RecipeFolderSpec

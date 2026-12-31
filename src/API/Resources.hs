@@ -2279,7 +2279,7 @@ params r = case r of
     GetRecipeLines -> [pDatabase, pProcessId]
     TryRecipes ->
         [ pDatabase
-        , Param "files" "object" Required "The files as write_recipes would take them: each name with its whole text, null for a file to remove, a file not named as it is."
+        , Param "files" "object" Required "The files as write_recipes would take them: each name with its whole text, or with what it says; null for a file to remove, a file not named as it is."
         , pTakeOver
         , pKeep
         , Param "collection" "string" Required "The method collection to score with (list_methods names them)."
@@ -2287,7 +2287,7 @@ params r = case r of
         ]
     WriteRecipes ->
         [ pDatabase
-        , Param "files" "object" Required "The files to write, each name with its whole text: recipes (.toml) and tables (.csv). null removes the file of that name, a file not named stays as it is, and {} makes the processes nothing blocks any more."
+        , Param "files" "object" Required "The files to write, each name with its whole text: recipes (.toml) and tables (.csv). To change a little of a file, give in place of its text all that it is to say: {\"columns\": [...], \"rows\": [[...]]} for a table, cells as text, its keys and values as JSON for a recipe; what says the same keeps its writing and its comments. null removes the file of that name, a file not named stays as it is, and {} makes the processes nothing blocks any more."
         , pTakeOver
         , pKeep
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."

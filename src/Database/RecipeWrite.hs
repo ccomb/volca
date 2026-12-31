@@ -58,6 +58,7 @@ import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusa
 import Database.Rebuild (AdoptedFlows (..), Moved (..), RecipesWritten (..), Transfer (..), changesFrom, identityWords, withAdopted, withChanges)
 import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Twice (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
 import Database.RecipeFile
+import Database.RecipeSaid (FileSent (..), textSent)
 import qualified Search.BM25 as BM25
 import Search.Fuzzy (expandTokensGrouped)
 import Search.Normalize (tokenize)
@@ -208,15 +209,16 @@ refOf found = ProcessRef (siActivity found) (siProduct found)
 the processes to move between the hand and the model.
 -}
 data RecipesAsked = RecipesAsked
-    { raFiles :: !(Map FileName (Maybe Text))
+    { raFiles :: !(Map FileName (Maybe FileSent))
     , raTakeOver :: ![Text]
     -- ^ Written here by hand, for a variant to make from now on.
     , raKeep :: ![Text]
     -- ^ Made by a variant that leaves with this write, to stay as processes written by hand.
     }
 
+-- | Texts to write, and no process that changes sides.
 filesAlone :: Map FileName (Maybe Text) -> RecipesAsked
-filesAlone files = RecipesAsked{raFiles = files, raTakeOver = [], raKeep = []}
+filesAlone files = RecipesAsked{raFiles = M.map (fmap AsText) files, raTakeOver = [], raKeep = []}
 
 -- | The processes asked to change sides, each found on the side it is to leave.
 data Moving = Moving
@@ -365,12 +367,18 @@ data Weighed = Weighed
     , wePlan :: !RecipePlan
     }
 
--- | The model once these files are sent, every reason at once when they do not even say what it is.
+-- | The model once these files are sent. Files that cannot be told are refused first, all of them at once, then all that is wrong in what they say.
 sentTo :: WriteContext -> RecipesAsked -> (Moving -> Filled -> Checked a) -> Checked a
-sentTo given asked next = (refusing absent () *> movingIn (wcDatabase given) asked) `andThen` \moving -> either Failure (next moving) (understood given moving (withChanges sent files))
+sentTo given asked next = (refusing absent () *> ((,) <$> texts <*> movingIn (wcDatabase given) asked)) `andThen` \(changes, moving) -> either Failure (next moving) (understood given moving (withChanges changes files))
   where
-    sent :: Map FileName (Maybe Text)
+    sent :: Map FileName (Maybe FileSent)
     sent = raFiles asked
+
+    texts :: Checked (Map FileName (Maybe Text))
+    texts = M.traverseWithKey (traverse . textOf) sent
+
+    textOf :: FileName -> FileSent -> Checked Text
+    textOf file@(FileName name) = either (failure . ((name <> ": ") <>)) Success . textSent file (M.lookup file files)
 
     files :: Map FileName Text
     files = bookTexts (rsBook (dbRecipes (wcDatabase given)))

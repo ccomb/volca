@@ -1,3 +1,5 @@
+{-# LANGUAGE ScopedTypeVariables #-}
+
 {- | Building an index asserts that the key determines the value. This module
 holds the three things there are to do when a key turns out not to.
 
@@ -15,17 +17,22 @@ Keeping all the rows instead of refusing is 'groupInOrder'. Not
 @'Data.Map.fromListWith' (flip (<>))@: that appends each row at the end of its
 key's list, copying the list every time, and a key carrying half a million rows
 then takes a minute to group.
+
+'paired' is for two versions of a list, whose rows no key tells for certain.
 -}
 module Data.Indexing (
     repeated,
     collisions,
     uniqueIndex,
     groupInOrder,
+    paired,
 ) where
 
+import Data.List (mapAccumL)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 
 -- | The keys a list carries more than once, ascending, each named once.
 repeated :: (Ord k) => [k] -> [k]
@@ -55,3 +62,26 @@ put at the head of its key's list and each list reversed once.
 -}
 groupInOrder :: (Ord k) => [(k, v)] -> M.Map k (NonEmpty v)
 groupInOrder kvs = M.map NE.reverse (M.fromListWith (<>) [(k, v :| []) | (k, v) <- kvs])
+
+{- | For each row, the one it was in another version of the list, each of those
+taken once. @told@ says an old row as a new one. The ways of being alike are
+tried in turn over all the rows, so that a row that is the same is not taken by
+one that only looks like it. Two rows are alike in a way that gives both the
+same key.
+-}
+paired :: forall a b k. (Ord k) => (b -> a) -> [a -> Maybe k] -> [a] -> [b] -> [Maybe b]
+paired told ways rows before = map (fmap snd . snd) (foldl' settle [(row, Nothing) | row <- rows] ways)
+  where
+    settle :: [(a, Maybe (Int, b))] -> (a -> Maybe k) -> [(a, Maybe (Int, b))]
+    settle held way = snd (mapAccumL take' waiting held)
+      where
+        taken :: S.Set Int
+        taken = S.fromList [at | (_, Just (at, _)) <- held]
+
+        waiting :: M.Map k [(Int, b)]
+        waiting = M.map NE.toList (groupInOrder [(key, (at, one)) | (at, one) <- zip [0 ..] before, at `S.notMember` taken, Just key <- [way (told one)]])
+
+        take' :: M.Map k [(Int, b)] -> (a, Maybe (Int, b)) -> (M.Map k [(Int, b)], (a, Maybe (Int, b)))
+        take' left (row, found)
+            | Nothing <- found, Just key <- way row, Just (one : others) <- M.lookup key left = (M.insert key others left, (row, Just one))
+            | otherwise = (left, (row, found))

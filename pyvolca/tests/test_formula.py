@@ -118,6 +118,19 @@ def test_write_recipes_sends_texts_and_what_to_remove(mocked_client, make_respon
     assert answer["files"] == {"plant.csv": "plant\nnorth\n"}
 
 
+def test_write_recipes_sends_what_a_file_says_to_an_engine_that_reads_it(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 170
+    session.post.return_value = make_response({"made": [], "files": {}})
+    said = {"plant.csv": {"columns": ["plant"], "rows": [["north"]]}}
+    client.write_recipes(said)
+    assert session.post.call_args[1]["json"] == {"files": said}
+    client._server_wire = 169
+    with pytest.raises(VolcaError, match="170"):
+        client.write_recipes(said)
+
+
 def answered(status: int, text: str) -> requests.Response:
     """What the engine answered to a write, as ``requests`` gives it."""
     response = requests.Response()

@@ -71,6 +71,19 @@ spec = describe "a process model over HTTP" $ do
             (_, kept) <- reading manager "model"
             (KM.lookup "files" =<< decode kept) `shouldBe` Just (object [])
 
+    it "takes a file as what it says, writes the same text, and refuses what neither form is" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            before <- history manager
+            let place = "place.csv" :: Text
+                saying rows = ["files" .= object ["place.csv" .= object ["columns" .= concat (take 1 rows), "rows" .= drop 1 rows]]]
+                cells = map (T.splitOn ",") (T.lines (M.findWithDefault "" (FileName place) chainFiles))
+            fst <$> posting manager (saying cells) `shouldReturn` 200
+            history manager `shouldReturn` before
+            (status, answer) <- posting manager (saying (map (<> ["9"]) cells))
+            (status, "place.csv: " `T.isInfixOf` body answer) `shouldBe` (400, True)
+            fst <$> posting manager ["files" .= object ["place.csv" .= (3 :: Int)]] `shouldReturn` 400
+
     it "is refused in a file whose name leads elsewhere, and in a request that holds no file or misspells one" $
         withEmptyModel $ \manager -> do
             (status, answer) <- posting manager (files (M.fromList [("../place.csv", "place\nIN\n")]))

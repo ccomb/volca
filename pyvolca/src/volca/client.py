@@ -4209,7 +4209,7 @@ class Client:
 
     def try_recipes(
         self,
-        files: Mapping[str, str | None],
+        files: Mapping[str, str | Mapping[str, Any] | None],
         collection: str,
         *,
         take_over: Sequence[str] = (),
@@ -4249,7 +4249,7 @@ class Client:
 
     def write_recipes(
         self,
-        files: Mapping[str, str | None],
+        files: Mapping[str, str | Mapping[str, Any] | None],
         *,
         take_over: Sequence[str] = (),
         keep: Sequence[str] = (),
@@ -4266,6 +4266,14 @@ class Client:
         A file sent replaces the one of its name, ``None`` removes it, and a
         file not named stays. All or nothing: a refusal lists every fault, by
         file and row.
+
+        A file can also be given as all that it is to say (wire revision 170):
+        ``{"columns": [...], "rows": [[...]]}`` for a table, its cells as
+        text, and the keys and values of a recipe. What says the same keeps
+        its writing and its comments. One that cannot be written, such as a
+        row shorter than its columns, is refused before the others are read::
+
+            client.write_recipes({"bakery.csv": {"columns": ["bakery", "power"], "rows": [["north", "900"]]}})
 
         A row that lacks a value is no failure: its process is not made, and
         ``blocked`` says what is missing. The other keys: ``made`` and
@@ -4287,7 +4295,8 @@ class Client:
         wire revision 169.
         """
         moved = self._moved(take_over, keep)
-        self._require_wire(170 if moved else 169, "write_recipes", engine_hint="0.22.0")
+        said = any(isinstance(file, Mapping) for file in files.values())
+        self._require_wire(170 if moved or said else 169, "write_recipes", engine_hint="0.22.0")
         body = {"files": dict(files), **moved, **self._stated(note, source, "write_recipes")}
         return self._call("write_recipes", body=body, db_name=self._db(db_name))
 
