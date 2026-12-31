@@ -50,7 +50,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
-import Database.RecipeFile (RecipeBook, RecipeName, RowKey, SupplierHome (..), Variant (..), emptyBook)
+import Database.RecipeFile (RecipeBook, RecipeName, RowKey, SupplierHome (..), Variant (..), byVariant, emptyBook)
 import GHC.Generics (Generic, Rep)
 import Matrix.Biosphere
 import Matrix.Triples
@@ -450,7 +450,7 @@ data Unit = Unit
     , unitSymbol :: !Text -- Symbol (e.g. "kg", "MJ")
     , unitComment :: !Text -- Description/comment
     }
-    deriving (Generic, NFData, Store)
+    deriving (Eq, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped Unit)
 
 {- | A technosphere flow – an intermediate product that activities produce and
@@ -465,7 +465,7 @@ data TechnosphereFlow = TechnosphereFlow
     , tfCAS :: !Cas
     , tfSubstanceId :: !(Maybe Int)
     }
-    deriving (Generic, NFData, Store)
+    deriving (Eq, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON) via (Stripped TechnosphereFlow)
 
 instance ToSchema TechnosphereFlow where
@@ -498,7 +498,7 @@ data BiosphereFlow = BiosphereFlow
     avoid silently broadening LCIA matches in 'Method.Mapping'.
     -}
     }
-    deriving (Show, Generic, NFData, Store)
+    deriving (Eq, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON) via (Stripped BiosphereFlow)
 
 instance ToSchema BiosphereFlow where
@@ -523,7 +523,7 @@ data WasteFlow = WasteFlow
     , wfCAS :: !Cas
     , wfSubstanceId :: !(Maybe Int)
     }
-    deriving (Generic, NFData, Store)
+    deriving (Eq, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON) via (Stripped WasteFlow)
 
 instance ToSchema WasteFlow where
@@ -2068,6 +2068,12 @@ flowKindName (TechKind f) = tfName f
 flowKindName (BioKind f) = bfName f
 flowKindName (WasteKind f) = wfName f
 
+-- | The unit a flow is counted in. Total over the three flow kinds.
+flowKindUnitId :: FlowKind -> UUID
+flowKindUnitId (TechKind f) = tfUnitId f
+flowKindUnitId (BioKind f) = bfUnitId f
+flowKindUnitId (WasteKind f) = wfUnitId f
+
 -- | Synonyms accessor (keyed by language code). Total.
 flowKindSynonyms :: FlowKind -> M.Map Text (S.Set Text)
 flowKindSynonyms (TechKind f) = tfSynonyms f
@@ -2487,7 +2493,7 @@ noRecipes :: Recipes
 noRecipes = Recipes{rsBook = emptyBook, rsMade = M.empty}
 
 madeVariants :: Recipes -> [(Variant, ProcessRef)]
-madeVariants recipes = [(Variant recipe row, ref) | (recipe, made) <- M.toList (rsMade recipes), (row, ref) <- M.toList made]
+madeVariants = M.toList . byVariant . rsMade
 
 -- | Complete database with indexes for efficient searches
 data Database = Database

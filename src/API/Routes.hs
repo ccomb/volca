@@ -2385,7 +2385,8 @@ was found in does not, and @supplier_lost@ of one that no database holds any
 more, which refuses a score, and the @lostSuppliers@ of a database's settings,
 which counts these: they keep no database from being ready, and what a relink
 says of the suppliers a process model recorded: @kept@, @elsewhere@, @several@
-and @lost@;
+and @lost@, and the @modelMoved@ of a correction of flows, the exchanges of the
+processes a model computes that went to the flow filed elsewhere;
 revision 168: the @writtenHere@ of a process, false when it was read from a
 file: @setProducts@ refuses such a process;
 revision 167: a process of several products, kept as its author wrote it, read

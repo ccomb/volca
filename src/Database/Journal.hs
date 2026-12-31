@@ -114,14 +114,16 @@ import Data.Aeson (
  )
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair, Parser)
-import Data.Bifunctor (bimap, first)
+import Data.Bifunctor (bimap, first, second)
 import Data.Bits (xor)
 import qualified Data.ByteString.Char8 as BS
+import Data.Foldable (fold)
 import Data.Indexing (repeated)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
+import Data.Semigroup (sconcat)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -170,17 +172,22 @@ import Database.Author (
  )
 import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowActivityId, rowsOf, writtenOf, writtenRow)
 import Database.Rebuild (
+    AdoptedFlows (..),
+    RecipesWritten (..),
+    applyRecipes,
     changeProducts,
     deleteActivitiesWith,
     insertActivities,
     processKey,
+    rebuildFromActivities,
     replaceActivities,
     resolveProcess,
  )
+import Database.RecipeFile (FlowRow (..), byRecipe, byVariant, refiledBook)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
-import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, validCas)
-import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), blockKeyText, dbActivityCount, exchangeFlowIds, flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseBlockKey, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
+import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, statedCas, validCas)
+import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, FlowKind (..), Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), Recipes (..), TechnosphereFlow (..), Unit (..), WasteFlow (..), blockKeyText, dbActivityCount, exchangeFlowIds, flowCasIn, flowKindCAS, flowKindCompartment, flowKindId, flowKindName, flowKindSynonyms, flowKindUnitId, flowSubcompartment, getActivity, locationCode, mediumText, packExchanges, parseBlockKey, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
 import qualified Types
 import UnitConversion (UnitConfig)
 
@@ -421,6 +428,8 @@ data JournalOp
       FlowsEdited [FlowLine]
     | -- | The products of a process given anew.
       ProductsSet !ProductsChange
+    | -- | The files of the process model written, with the processes that this makes or removes.
+      RecipesChanged !RecipesWritten
     deriving (Eq, Show)
 
 -- ---------------------------------------------------------------------------
@@ -583,6 +592,8 @@ applyNumbered ctx = foldM applyRun (acDb ctx) . runs . NE.toList
             let withUnits = acDb (withStatedUnits (concatMap (unitsAdded . map elEdit . eLines) edits) ctx{acDb = db})
             inserts <- traverse (insertsOf withUnits) edits
             first (Failure (fmap eNumbered edits)) (replaceActivities (acUnitConfig ctx) (concat inserts) withUnits)
+        Writes writes ->
+            first (Failure (fmap (second RecipesChanged) writes)) (applyRecipes ctx{acDb = db} (sconcat (fmap snd writes)))
     unitsOf :: JournalOp -> [Text]
     unitsOf = \case
         Created created -> concatMap (unitsStated . cdActivity) created
@@ -592,6 +603,7 @@ applyNumbered ctx = foldM applyRun (acDb ctx) . runs . NE.toList
         ParametersEdited _ -> []
         FlowsEdited _ -> []
         ProductsSet change -> map apUnit (NE.toList (productsOf (pcProducts change)))
+        RecipesChanged _ -> []
     insertsOf :: Database -> NumberedEdit -> Either Failure [ResolvedInsert]
     insertsOf db edit =
         first (Failure (pure (eNumbered edit))) (editedInserts ctx{acDb = db} (eTarget edit) (eLines edit))
@@ -603,21 +615,29 @@ data NumberedEdit = NumberedEdit
     , eLines :: [EditLine]
     }
 
-{- | How a sequence of changes is applied: a run of edits that share one
-rebuild, or any other change on its own.
+{- | How a sequence of changes is applied: a run of edits, or of writes of the
+process model, that share one rebuild, or any other change on its own.
 -}
 data Run
     = Alone (Int, JournalOp)
     | Edits (NonEmpty NumberedEdit)
+    | Writes (NonEmpty (Int, RecipesWritten))
 
 {- | Cut changes into runs. A run of edits stops before an edit of an activity
 it already holds, siblings included: that edit has to see the run's result.
 A target that is neither a process pair nor a bare activity identifier is a run
 of its own, since its activity cannot be told from the text alone.
+
+Consecutive writes of the process model are one whatever they hold. A database
+made in Volca is replayed whole at every load, and a model is written many
+times over while it is being worked on: only its last state is computed.
 -}
 runs :: [(Int, JournalOp)] -> [Run]
 runs = \case
     [] -> []
+    (position, RecipesChanged written) : rest ->
+        let (more, rest') = spanWrites rest
+         in Writes ((position, written) :| more) : runs rest'
     numbered : rest -> case asEdit numbered of
         Nothing -> Alone numbered : runs rest
         Just edit -> case editedActivity edit of
@@ -634,6 +654,10 @@ runs = \case
             , not (S.member activity seen) ->
                 first (edit :) (spanDistinct (S.insert activity seen) rest)
         rest -> ([], rest)
+    spanWrites :: [(Int, JournalOp)] -> ([(Int, RecipesWritten)], [(Int, JournalOp)])
+    spanWrites = \case
+        (position, RecipesChanged written) : rest -> first ((position, written) :) (spanWrites rest)
+        rest -> ([], rest)
     asEdit :: (Int, JournalOp) -> Maybe NumberedEdit
     asEdit numbered = case snd numbered of
         Edited target editLines -> Just (NumberedEdit numbered target editLines)
@@ -643,6 +667,7 @@ runs = \case
         ParametersEdited _ -> Nothing
         FlowsEdited _ -> Nothing
         ProductsSet _ -> Nothing
+        RecipesChanged _ -> Nothing
     editedActivity :: NumberedEdit -> Maybe UUID.UUID
     editedActivity edit = (prActivity <$> parseProcessRef (eTarget edit)) <|> UUID.fromText (eTarget edit)
 
@@ -685,7 +710,7 @@ applyOne ctx = \case
         replaceActivities (acUnitConfig ctx) restatedRows withParameters
     FlowsEdited flowLines -> case filter (null . flowCasIn (acDb ctx)) (map flowLineFlow flowLines) of
         [] -> do
-            let numbered = foldl' (\db (flow, cas) -> setFlowCas flow (CasValid cas) db) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
+            numbered <- foldM (\db (flow, cas) -> withFlowRows flow (\row -> row{flCas = casText cas}) (setFlowCas flow (CasValid cas) db)) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
             refiled (acUnitConfig ctx) numbered [refiling | SubcompartmentLine refiling <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
     ProductsSet change -> do
@@ -695,6 +720,7 @@ applyOne ctx = \case
         if minted == pcWritten change
             then changeProducts (acUnitConfig ctx) (npInsert new) (acDb ctx)
             else Left (drift (NE.toList (pcWritten change)) (NE.toList minted))
+    RecipesChanged written -> applyRecipes ctx written
   where
     keysOf :: Minted -> NonEmpty Text
     keysOf = fmap processRefText . miProducts
@@ -708,7 +734,8 @@ applyOne ctx = \case
 {- | The database with the exchanges of each flow handed to the flow its line
 names, every line checked first: each flow named once, the receiving one still
 the one 'filingTarget' gives, and as many exchanges handed over as when the
-change was made.
+change was made. The files of a model name the receiving flow from then on, so
+the processes it computes draw that one, whether a written one does or not.
 -}
 refiled :: UnitConfig -> Database -> [Refiling] -> Either Text Database
 refiled _ db [] = Right db
@@ -716,21 +743,40 @@ refiled unitConfig db moves = do
     case repeated (map rfFlow moves) of
         [] -> pure ()
         twice -> Left ("the flows " <> T.intercalate ", " (map UUID.toText twice) <> " are filed more than once in one change")
-    mapM_ stillHolds moves
+    received <- traverse stillHolds moves
     let rows = handedOver db (M.fromList [(rfFlow move, rfInto move) | move <- moves])
         counted = M.fromListWith (+) [(flow, 1 :: Int) | row <- rows, flow <- hoFlows row]
     case [rfFlow move | move <- moves, M.findWithDefault 0 (rfFlow move) counted /= rfMoved move] of
         [] -> pure ()
         drifted -> Left ("the processes exchanging " <> T.intercalate ", " (map UUID.toText drifted) <> " are not the ones they were")
-    replaceActivities unitConfig (map insertOf rows) db
+    corrected <- foldM (\held (move, into) -> withFlowRows (rfFlow move) (describedAs into) held) db (zip moves received)
+    if null rows
+        then rebuildFromActivities unitConfig corrected (writtenOf corrected)
+        else replaceActivities unitConfig (map insertOf rows) corrected
   where
-    stillHolds :: Refiling -> Either Text ()
+    stillHolds :: Refiling -> Either Text BiosphereFlow
     stillHolds (Refiling flow place target _) = first (("the filing of " <> UUID.toText flow <> " " <> subcompartmentText place <> " no longer holds: ") <>) $ do
         from <- maybe (Left "the database has no such resource any more") Right (M.lookup flow (dbBioFlows db))
         to <- filingTarget db from place
-        if bfId to == target then Right () else Left ("its exchanges would go to " <> UUID.toText (bfId to) <> ", not to " <> UUID.toText target)
+        if bfId to == target then Right to else Left ("its exchanges would go to " <> UUID.toText (bfId to) <> ", not to " <> UUID.toText target)
     insertOf :: HandedOver -> ResolvedInsert
     insertOf handed = ResolvedInsert{riRow = hoRow handed, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+
+-- | The database whose model says this of the flow, in each row of its files that names it.
+withFlowRows :: UUID.UUID -> (FlowRow -> FlowRow) -> Database -> Either Text Database
+withFlowRows flow said db = (\book -> db{dbRecipes = (dbRecipes db){rsBook = book}}) <$> refiledBook flow said (rsBook (dbRecipes db))
+
+-- | A row of @flows.csv@ once it names this flow, counted in the same unit and held by the database already.
+describedAs :: BiosphereFlow -> FlowRow -> FlowRow
+describedAs flow row =
+    row
+        { flName = bfName flow
+        , flCompartment = foldMap (mediumText . compartmentName) (bfCompartment flow)
+        , flSubcompartment = fold (compartmentSub =<< bfCompartment flow)
+        , flCas = foldMap casText (validCas (bfCAS flow))
+        , flId = Just (bfId flow)
+        , flNew = Nothing
+        }
 
 -- | The process a change names, as it was written.
 rowNamed :: Database -> Text -> Either Text Row
@@ -835,6 +881,7 @@ opName = \case
     ParametersEdited _ -> "parameters"
     FlowsEdited _ -> "flows"
     ProductsSet _ -> "setProducts"
+    RecipesChanged _ -> "recipes"
 
 -- ---------------------------------------------------------------------------
 -- Codec
@@ -880,6 +927,9 @@ databaseOpFields = \case
     ProductsSet change ->
         ["op" .= ("setProducts" :: Text), "target" .= pcProcess change, "written" .= pcWritten change, "before" .= object (productsJSON (pcBefore change))]
             <> productsJSON (pcProducts change)
+    RecipesChanged written ->
+        ["op" .= ("recipes" :: Text), "files" .= rwFiles written, "made" .= byRecipe (M.map (fmap processRefText) (rwMade written))]
+            <> adoptedPairs (rwFlows written)
 
 {- | The verb of a write, another one when a process states something about
 itself: an engine too old to keep that would drop the unknown field without a
@@ -908,7 +958,72 @@ databaseParseOp o =
             FlowsEdited <$> (o .: "edits" >>= traverse parseFlowLine)
         "setProducts" ->
             ProductsSet <$> (ProductsChange <$> o .: "target" <*> parseProducts o <*> o .: "written" <*> (o .: "before" >>= withObject "the products before" parseProducts))
+        "recipes" ->
+            RecipesChanged <$> (RecipesWritten <$> o .: "files" <*> parseAdopted o <*> (o .: "made" >>= fmap byVariant . traverse (traverse (traverse processIn))))
         other -> fail ("unknown journal operation: " <> T.unpack other)
+  where
+    processIn :: Text -> Parser ProcessRef
+    processIn raw = maybe (fail ("not a process id: " <> T.unpack raw)) pure (parseProcessRef raw)
+
+{- | The flows and the units a write of the process model brought in. A list is
+left out when it brought none, and so is what a flow does not state.
+-}
+adoptedPairs :: AdoptedFlows -> [Pair]
+adoptedPairs flows =
+    someOf "products" (map (object . flowPairs . TechKind) (afTech flows))
+        <> someOf "wastes" (map (object . flowPairs . WasteKind) (afWaste flows))
+        <> someOf "biosphere" (map (object . flowPairs . BioKind) (afBio flows))
+        <> someOf "units" (map unitJSON (afUnits flows))
+  where
+    someOf :: Key -> [Value] -> [Pair]
+    someOf key values = [key .= values | not (null values)]
+
+    -- Not the number of its substance: the engine that reads the flow gives it one.
+    flowPairs :: FlowKind -> [Pair]
+    flowPairs flow =
+        ["id" .= UUID.toText (flowKindId flow), "name" .= flowKindName flow, "unit" .= UUID.toText (flowKindUnitId flow)]
+            <> ["synonyms" .= flowKindSynonyms flow | not (M.null (flowKindSynonyms flow))]
+            <> ["cas" .= stated | Just stated <- [statedCas (flowKindCAS flow)]]
+            <> foldMap compartmentPairs (flowKindCompartment flow)
+
+    unitJSON :: Unit -> Value
+    unitJSON unit = object ["id" .= UUID.toText (unitId unit), "name" .= unitName unit, "symbol" .= unitSymbol unit, "comment" .= unitComment unit]
+
+parseAdopted :: Object -> Parser AdoptedFlows
+parseAdopted o =
+    AdoptedFlows
+        <$> eachOf "products" (withObject "product" (flowOf TechnosphereFlow))
+        <*> eachOf "wastes" (withObject "waste" (flowOf WasteFlow))
+        <*> eachOf "biosphere" (withObject "emission or resource" (\flow -> flowOf BiosphereFlow flow <*> compartmentOf flow))
+        <*> eachOf "units" (withObject "unit" unitOf)
+  where
+    eachOf :: Key -> (Value -> Parser a) -> Parser [a]
+    eachOf key parse = o .:? key .!= [] >>= traverse parse
+
+    -- What a flow of any kind says, in the order its record holds it.
+    flowOf :: (UUID.UUID -> Text -> UUID.UUID -> M.Map Text (S.Set Text) -> Cas -> Maybe Int -> a) -> Object -> Parser a
+    flowOf make flow =
+        make
+            <$> (flow .: "id" >>= flowIn)
+            <*> flow .: "name"
+            <*> (flow .: "unit" >>= flowIn)
+            <*> flow .:? "synonyms" .!= M.empty
+            <*> flow .:? "cas" .!= CasAbsent
+            <*> pure Nothing
+
+    compartmentOf :: Object -> Parser (Maybe Compartment)
+    compartmentOf flow
+        | KM.member "compartment" flow = Just <$> parseCompartment flow
+        | otherwise = pure Nothing
+
+    unitOf :: Object -> Parser Unit
+    unitOf unit = Unit <$> (unit .: "id" >>= flowIn) <*> unit .: "name" <*> unit .: "symbol" <*> unit .: "comment"
+
+compartmentPairs :: Compartment -> [Pair]
+compartmentPairs compartment = ("compartment" .= compartmentName compartment) : ["sub_compartment" .= sub | Just sub <- [compartmentSub compartment]]
+
+parseCompartment :: Object -> Parser Compartment
+parseCompartment o = Compartment <$> o .: "compartment" <*> o .:? "sub_compartment"
 
 parseCreated :: Object -> Parser JournalOp
 parseCreated o = do
@@ -1269,9 +1384,7 @@ flowJSON :: FlowRef -> Value
 flowJSON = \case
     FlowById flowId -> object ["id" .= UUID.toText flowId]
     FlowByName name compartment unit ->
-        object $
-            ["name" .= name, "compartment" .= compartmentName compartment, "unit" .= unit]
-                <> maybe [] (\sub -> ["sub_compartment" .= sub]) (compartmentSub compartment)
+        object (["name" .= name, "unit" .= unit] <> compartmentPairs compartment)
 
 parseFlow :: Value -> Parser FlowRef
 parseFlow = withObject "emission or resource" $ \o -> do
@@ -1281,15 +1394,7 @@ parseFlow = withObject "emission or resource" $ \o -> do
         (Just identifier, Nothing) ->
             maybe (fail ("not a flow identifier: " <> T.unpack identifier)) (pure . FlowById) $
                 UUID.fromText identifier
-        (Nothing, Just name) -> do
-            compartment <- o .: "compartment"
-            sub <- o .:? "sub_compartment"
-            unit <- o .: "unit"
-            pure $
-                FlowByName
-                    name
-                    Compartment{compartmentName = compartment, compartmentSub = sub}
-                    unit
+        (Nothing, Just name) -> FlowByName name <$> parseCompartment o <*> o .: "unit"
         (Just _, Just _) ->
             fail "an emission or resource is named by identifier or in words, not both"
         (Nothing, Nothing) ->

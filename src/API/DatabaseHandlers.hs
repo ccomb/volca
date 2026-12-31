@@ -1152,6 +1152,7 @@ flowsReportToAPI report =
         , fosCasUnchanged = map UUID.toText (frCasUnchanged report)
         , fosSubcompartmentSet = map UUID.toText (frSubcompartmentSet report)
         , fosSubcompartmentUnchanged = map UUID.toText (frSubcompartmentUnchanged report)
+        , fosModelMoved = frModelMoved report
         , fosTransient = not (frPersisted report)
         , fosWarnings = frWarnings report
         }

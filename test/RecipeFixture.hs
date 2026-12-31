@@ -21,6 +21,8 @@ module RecipeFixture (
     fixtureUnits,
     unitIdOf,
     background,
+    laterBackground,
+    laterOf,
     homeDb,
     recordedDb,
     madeOf,
@@ -29,6 +31,17 @@ module RecipeFixture (
     modelDb,
     withModel,
     withModelBeside,
+    withEmptyModel,
+    withWater,
+    waterFiles,
+    waterBackground,
+    waterId,
+    riverId,
+    drawing,
+    selling,
+    coldStore,
+    soldFrom,
+    buyingFrom,
     share,
     seedCotton,
     shouldBeNear,
@@ -48,33 +61,47 @@ module RecipeFixture (
     pressed,
     made,
     judgedIn,
+    emptyDb,
+    minted,
+    mintedMade,
+    adopted,
+    firstWrite,
+    rewriting,
+    renamedWrite,
+    shouldHoldAs,
 ) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
+import Control.Monad (void)
+import Data.Bifunctor (first, second)
 import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Set as S
+import Data.Store (encode)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import System.IO.Temp (withSystemTempDirectory)
-import Test.Hspec (Expectation, expectationFailure)
+import Test.Hspec (Expectation, expectationFailure, shouldBe)
 
 import Config (defaultConfig)
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
+import Data.JournalFile (noOrigin)
 import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), FlowRef (..), ResolvedInsert (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, validateAuthored)
 import Database.Block (Row (..), Written (..), processesAlone, productKey, writtenOf)
 import Database.CrossLinking (buildIndexedDatabaseFromDB)
-import Database.Edit (createDatabase)
+import Database.Edit (RecipesSent (..), WriteVerb (..), createDatabase, refusalMessage, writeActivities, writeRecipes)
+import Database.Journal (nothingStated)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
 import Database.MatrixBuild (findProducer)
-import Database.Rebuild (insertActivities, rebuildFromActivities)
+import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
-import Database.RecipeFile (FileName (..), Variant (..), readBook)
+import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), byRecipe, readBook)
+import Database.RecipeWrite (Background (..), WriteContext (..))
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import TestHelpers (dbConfigFor, install, mkActivity, withDataDirAt)
@@ -136,9 +163,19 @@ suppliers =
 
 -- | The database the model buys from: each of its processes emits 0.1 kg of dinitrogen monoxide.
 background :: SimpleDatabase
-background =
+background = producing suppliers
+
+-- | Another release of it: the same processes, each under another identifier.
+laterBackground :: SimpleDatabase
+laterBackground = producing [one{suRef = laterOf (suRef one)} | one <- suppliers]
+
+laterOf :: ProcessRef -> ProcessRef
+laterOf ref = ref{prActivity = UUID.fromWords64 (fst (UUID.toWords64 (prActivity ref))) 1}
+
+producing :: [Supplied] -> SimpleDatabase
+producing sold =
     SimpleDatabase
-        { sdbActivities = M.fromList [(productKey (suRef one), production one) | one <- suppliers]
+        { sdbActivities = M.fromList [(productKey (suRef one), production one) | one <- sold]
         , sdbTechFlows = vcTech vocabulary
         , sdbBioFlows = vcBio vocabulary
         , sdbWasteFlows = M.empty
@@ -169,9 +206,9 @@ homeDb =
         , dbUnits = sdbUnits background
         , dbDependsOn = ["background"]
         }
-  where
-    productMade :: ProcessRef -> Text -> TechnosphereFlow
-    productMade ref name = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
+
+productMade :: ProcessRef -> Text -> TechnosphereFlow
+productMade ref name = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
 
 -- | The processes of the model that can be made, as ordinary written ones.
 recordedDb :: Either Text Database
@@ -189,7 +226,7 @@ madeOf :: M.Map FileName Text -> [(Variant, ProcessRef)] -> Recipes
 madeOf files made =
     Recipes
         { rsBook = either (error . T.unpack . T.unlines . NE.toList) id (readBook files)
-        , rsMade = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) ref) | (variant, ref) <- made]
+        , rsMade = byRecipe (M.fromList made)
         }
 
 chainRecipes :: Recipes
@@ -205,24 +242,87 @@ withModel = withModelBeside background (modelDb chainRecipes)
 
 -- | The same, these being the database it buys from and the one that holds the model.
 withModelBeside :: SimpleDatabase -> Either Text Database -> (DatabaseManager -> IO a) -> IO a
-withModelBeside sold holding act =
+withModelBeside sold holding act = withCreated sold $ \manager created -> do
+    db <- built holding
+    install manager "model" db{dbBuiltWith = dbBuiltWith (ldDatabase created)}
+    atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = ldConfig created}) "model")
+    _ <- built =<< relinkDatabase manager "model"
+    act manager
+
+-- | An engine that holds the database the model buys from, and an empty one to write the model in.
+withEmptyModel :: (DatabaseManager -> IO a) -> IO a
+withEmptyModel act = withCreated background (const . act)
+
+-- | The same water, stated without a subcompartment and filed at a river.
+waterId, riverId :: UUID
+waterId = mkUUID 202
+riverId = mkUUID 203
+
+-- | The background database, which knows the water both ways.
+waterBackground :: SimpleDatabase
+waterBackground = background{sdbBioFlows = M.union (M.fromList [(waterId, water waterId Nothing), (riverId, water riverId (Just "river"))]) (sdbBioFlows background)}
+  where
+    water :: UUID -> Maybe Text -> BiosphereFlow
+    water flow place = BiosphereFlow{bfId = flow, bfName = "Water", bfUnitId = unitIdOf "m3", bfSynonyms = M.empty, bfCAS = CasAbsent, bfSubstanceId = Nothing, bfCompartment = Just (Compartment NaturalResource place)}
+
+-- | The model whose farms draw water too, filed nowhere.
+waterFiles :: M.Map FileName Text
+waterFiles =
+    M.adjust (<> T.unlines ["", "[[resources]]", "line   = \"water\"", "flow   = \"common.water\"", "amount = \"2550 / yield\"", "unit   = \"m3\""]) "farm.toml" $
+        M.adjust (<> "water,Water,natural resource,,m3,,,\n") "flows.csv" $
+            changed "common.csv" "lorry,lpg_heat,n2o\nlorry,lpg_heat,n2o" "lorry,lpg_heat,n2o,water\nlorry,lpg_heat,n2o,water" sentFiles
+
+{- | An engine that holds this model, beside a process written by hand that draws
+its water from a river, which has the database know that flow.
+-}
+withWater :: (DatabaseManager -> IO a) -> IO a
+withWater act = withCreated waterBackground $ \manager _ -> do
+    built . first refusalMessage . void =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [drawing "River pump" riverId]
+    built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just waterFiles}
+    act manager
+
+-- | A process written by its author that draws this water.
+drawing :: Text -> UUID -> AuthoredActivity
+drawing name water =
+    AuthoredActivity
+        { aaName = name
+        , aaLocation = "IN"
+        , aaDescription = []
+        , aaProducts = OneProduct (made name 1)
+        , aaExchanges = [AuthoredLine AuthoredBio{abFlow = FlowById water, abDirection = Resource, abAmount = 1, abUnit = Just "m3", abComment = Nothing, abSpread = Nothing} FromCall]
+        , aaEntries = []
+        }
+
+-- | The database of the model as a person creates it, which gives it its home and its settings.
+withCreated :: SimpleDatabase -> (DatabaseManager -> LoadedDatabase -> IO a) -> IO a
+withCreated sold act =
     withSystemTempDirectory "volca-model" $ \root -> withDataDirAt root $ do
         manager <- initDatabaseManager defaultConfig UseCache
-        supplying <- held (rebuildFromActivities fixtureUnits homeDb{dbDependsOn = []} (processesAlone (sdbActivities sold)))
-        install manager "background" supplying
-        atomically $ do
-            modifyTVar' (dmAvailableDbs manager) (M.insert "background" (dbConfigFor "background"))
-            modifyTVar' (dmIndexedDbs manager) (M.insert "background" (buildIndexedDatabaseFromDB "background" emptySynonymDB supplying))
-        -- Created as a person creates it, for its home and its settings; then given its content.
-        (created, _) <- held =<< createDatabase manager "model" ["background"]
-        db <- held holding
-        install manager "model" db{dbBuiltWith = dbBuiltWith (ldDatabase created)}
-        atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = ldConfig created}) "model")
-        _ <- held =<< relinkDatabase manager "model"
-        act manager
+        selling manager "background" sold
+        (created, _) <- built =<< createDatabase manager "model" ["background"]
+        act manager created
+
+-- | Have an engine hold these processes, in a database of this name read from its configuration.
+selling :: DatabaseManager -> Text -> SimpleDatabase -> IO ()
+selling manager name sold = do
+    supplying <- built (soldFrom sold)
+    install manager name supplying
+    atomically $ do
+        modifyTVar' (dmAvailableDbs manager) (M.insert name (dbConfigFor name))
+        modifyTVar' (dmIndexedDbs manager) (M.insert name (buildIndexedDatabaseFromDB name emptySynonymDB supplying))
+
+-- | These processes as the engine holds them, in a database that buys from no other.
+soldFrom :: SimpleDatabase -> Either Text Database
+soldFrom sold = rebuildFromActivities fixtureUnits homeDb{dbTechFlows = sdbTechFlows sold, dbBioFlows = sdbBioFlows sold, dbWasteFlows = sdbWasteFlows sold, dbUnits = sdbUnits sold, dbDependsOn = []} (processesAlone (sdbActivities sold))
+
+-- | What a model written in this database can buy from: itself, and these, each under its name.
+buyingFrom :: [(Text, SimpleDatabase)] -> Database -> WriteContext
+buyingFrom sellers db = WriteContext{wcDatabase = db, wcBackgrounds = map offered sellers, wcUnits = fixtureUnits}
   where
-    held :: Either Text a -> IO a
-    held = either (fail . T.unpack) pure
+    offered :: (Text, SimpleDatabase) -> Background
+    offered (name, sold) =
+        let held = either (error . T.unpack) id (soldFrom sold)
+         in Background{bgIndex = buildIndexedDatabaseFromDB name emptySynonymDB held, bgDatabase = held}
 
 -- | What the fibre of one hectare of the first chain weighs in the value of its seed cotton, and what one kilogram of it takes.
 share, seedCotton :: Double
@@ -337,6 +437,29 @@ chainFiles = foldr identified (changed "flows.csv" "kg,,," ("kg,," <> UUID.toTex
         , ("heat,MJ", heatRef)
         ]
 
+-- | Another model, of one variant, that takes its electricity from this row of the suppliers.
+coldStore :: Text -> M.Map FileName Text
+coldStore power =
+    M.fromList
+        [ ("site.csv", T.unlines ["site,power,consumption", "north," <> power <> ",0.2"])
+        ,
+            ( "store.toml"
+            , T.unlines
+                [ "name     = \"Cold storage\""
+                , "variants = \"site\""
+                , "process  = \"cold storage, {site}\""
+                , "place    = \"IN\""
+                , "product  = { name = \"cold storage\", amount = 1, unit = \"kg\" }"
+                , ""
+                , "[[inputs]]"
+                , "line     = \"electricity\""
+                , "supplier = \"power\""
+                , "amount   = \"consumption\""
+                , "unit     = \"kWh\""
+                ]
+            )
+        ]
+
 -- | The files with one text of one of them in the place of another. A text that is not there is a mistake of the test.
 changed :: FileName -> Text -> Text -> M.Map FileName Text -> M.Map FileName Text
 changed file old new files = case M.lookup file files of
@@ -412,5 +535,87 @@ pressed product' = ProcessRef (authoredActivityUUID "Press" "IN") (authoredProdu
 made :: Text -> Double -> AuthoredProduct
 made name amount = AuthoredProduct{apName = name, apAmount = amount, apUnit = "kg", apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing}
 
+-- | A database that knows no flow and no unit yet, and buys from the background one.
+emptyDb :: Database
+emptyDb = (mkDB 0 [] []){dbDependsOn = ["background"]}
+
+-- | The identifier that the texts of a variant give its process.
+minted :: RecipeName -> RowKey -> ProcessRef
+minted recipe key@(RowKey chain) = case recipe of
+    "farm" -> named "seed cotton production, " "seed cotton"
+    "ginning" -> named "cotton fibre production, ginning, " "cotton fibre"
+    _ -> error (show recipe <> " makes nothing in this model")
+  where
+    named :: Text -> Text -> ProcessRef
+    named called product' = ProcessRef (authoredActivityUUID (called <> chain) (placeOfChain key)) (authoredProductUUID product' "kg")
+
+    placeOfChain :: RowKey -> Text
+    placeOfChain (RowKey name) = T.take 2 name
+
+-- | The variants of the model that can be made, each under the identifier its texts give.
+mintedMade :: [(Variant, ProcessRef)]
+mintedMade = [(variant, minted (vrRecipe variant) (vrKey variant)) | (variant, _) <- chainMade]
+
+-- | What the model needs that an empty database does not know: the flows of its suppliers, its own products, and the units.
+adopted :: AdoptedFlows
+adopted =
+    AdoptedFlows
+        { afTech = M.elems (sdbTechFlows background) <> [productMade (minted "farm" "IN organic") "seed cotton", productMade (minted "ginning" "IN organic") "cotton fibre"]
+        , afWaste = []
+        , afBio = M.elems (sdbBioFlows background)
+        , afUnits = M.elems (sdbUnits background)
+        }
+
+-- | The same processes under the same identifiers, the same model, the same flows and units.
+shouldHoldAs :: Database -> Database -> Expectation
+shouldHoldAs got wanted = do
+    keysOf got `shouldBe` keysOf wanted
+    dbRecipes got `shouldBe` dbRecipes wanted
+    -- An activity and a flow are not compared by value: what the cache would write of them is.
+    differing `shouldBe` []
+  where
+    differing :: [Text]
+    differing =
+        [ what
+        | (what, as) <-
+            [ ("processes", encode . dbActivities)
+            , ("whole processes", encode . dbBlocks)
+            , ("products", encode . dbTechFlows)
+            , ("wastes", encode . dbWasteFlows)
+            , ("flows of nature", encode . dbBioFlows)
+            , ("units", encode . dbUnits)
+            , ("technosphere", encode . dbTechnosphereTriples)
+            , ("biosphere", encode . dbBiosphereTriples)
+            ]
+        , as got /= as wanted
+        ]
+
 judgedIn :: Database -> AuthorContext
 judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}
+
+-- | The model written into a database that knows nothing yet.
+firstWrite :: RecipesWritten
+firstWrite = (rewriting chainFiles){rwFlows = adopted, rwMade = M.fromList (map (second Just) mintedMade)}
+
+-- | The model written again with these files, which makes and removes nothing.
+rewriting :: M.Map FileName Text -> RecipesWritten
+rewriting files = RecipesWritten{rwFiles = M.map Just files, rwFlows = mempty, rwMade = M.empty}
+
+-- | The farm recipe under another file name, and one variant more.
+renamedWrite :: RecipesWritten
+renamedWrite =
+    RecipesWritten
+        { rwFiles =
+            M.fromList
+                [ ("farm.toml", Nothing)
+                , ("growing.toml", M.lookup "farm.toml" chainFiles)
+                , ("ginning.toml", M.lookup "ginning.toml" (changed "ginning.toml" "recipe = \"farm\"" "recipe = \"growing\"" chainFiles))
+                , ("chain.csv", M.lookup "chain.csv" (changed "chain.csv" "210,,25" "210,0,25" chainFiles))
+                ]
+        , rwFlows = mempty
+        , rwMade =
+            M.fromList
+                ( (Variant "ginning" "TR conventional", Just (minted "ginning" "TR conventional"))
+                    : concat [[(Variant "farm" key, Nothing), (Variant "growing" key, Just (minted "farm" key))] | key <- ["IN organic", "TR conventional"]]
+                )
+        }

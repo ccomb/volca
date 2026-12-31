@@ -29,6 +29,8 @@ module Database.RecipeFile (
     FlowKey (..),
     DatabaseName (..),
     Variant (..),
+    byRecipe,
+    byVariant,
 
     -- * Tables
     Tables (..),
@@ -55,6 +57,9 @@ module Database.RecipeFile (
     -- * The model
     RecipeBook,
     readBook,
+    withRows,
+    refiledBook,
+    suppliersTaken,
     judge,
     emptyBook,
     bookTexts,
@@ -85,7 +90,7 @@ module Database.RecipeFile (
 
 import Control.DeepSeq (NFData (..))
 import Control.Monad (unless, (>=>))
-import Data.Aeson (FromJSON (..), ToJSON (..))
+import Data.Aeson (FromJSON (..), FromJSONKey, ToJSON (..), ToJSONKey)
 import Data.Bifunctor (first)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
@@ -114,7 +119,7 @@ import TOML (Value, renderTOMLError)
 import qualified TOML
 
 import Amount (readAmount)
-import Data.CsvText (AtLine (..), csvHeader, csvRows, readCsv, withoutMark)
+import Data.CsvText (AtLine (..), CsvText, csvHeader, csvRows, readCsv, setCells, showCsv, withColumn, withoutMark)
 import Data.Indexing (collisions, groupInOrder, repeated)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.EntryKind (EntryKind, kindName)
@@ -122,11 +127,11 @@ import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), desc
 
 -- | A file of the model, @chain.csv@ or @farm.toml@.
 newtype FileName = FileName Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSONKey, FromJSONKey)
 
 -- | A recipe is named by its file, so that its title can be corrected without breaking what buys from it.
 newtype RecipeName = RecipeName Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSONKey, FromJSONKey)
 
 newtype TableName = TableName Text
     deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
@@ -136,7 +141,7 @@ newtype ColumnName = ColumnName Text
 
 -- | What names a row: its key, or its number in a list.
 newtype RowKey = RowKey Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSONKey, FromJSONKey)
 
 -- | What names a line within its recipe. The process it makes does not carry it.
 newtype LineName = LineName Text
@@ -159,6 +164,13 @@ data Variant = Variant
     , vrKey :: !RowKey
     }
     deriving (Eq, Ord, Show)
+
+-- | What each variant has, under its recipe then its row.
+byRecipe :: Map Variant a -> Map RecipeName (Map RowKey a)
+byRecipe held = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) one) | (variant, one) <- M.toList held]
+
+byVariant :: Map RecipeName (Map RowKey a) -> Map Variant a
+byVariant held = M.fromList [(Variant recipe row, one) | (recipe, rows) <- M.toList held, (row, one) <- M.toList rows]
 
 -- | Why something is left out, or added: a text its author wrote, and never a blank one.
 newtype CellReason = CellReason Text
@@ -816,13 +828,105 @@ readBook files = described (RecipeBook texts <$> (((,) <$> checkedTables texts <
     recipes :: Checked (Map RecipeName Recipe)
     recipes = M.traverseWithKey checkedRecipe (M.fromList [(name, text) | (file, text) <- M.toList texts, Just (TomlFile name) <- [fileKind file]])
 
+{- | The book once these rows of @suppliers.csv@ and of @flows.csv@ say this, and
+each row of a list has its number. Only the cells that say something else are
+written: every other one keeps the text a person gave it.
+-}
+withRows :: Map SupplierKey SupplierRow -> Map FlowKey FlowRow -> RecipeBook -> Either (NonEmpty Text) RecipeBook
+withRows suppliers flows book = readBook (M.mapWithKey rewritten (bookTexts book))
+  where
+    sheets :: Sheets
+    sheets = bookSheets book
+
+    rewritten :: FileName -> Text -> Text
+    rewritten file text = case (fileKind file, readCsv text) of
+        (Just (CsvFile name), Right csv) -> showCsv (newCells name csv)
+        _ -> text
+
+    newCells :: TableName -> CsvText -> CsvText
+    newCells name csv
+        | name == "suppliers" = setCells (atTheirLines "suppliers" (M.mapKeysMonotonic (\(SupplierKey key) -> key) (M.intersectionWith (differing supplierCells) (shSuppliers sheets) suppliers)) csv) csv
+        | name == "flows" = setCells (atTheirLines "flows" (M.mapKeysMonotonic (\(FlowKey key) -> key) (M.intersectionWith (differing flowCells) (shFlows sheets) flows)) csv) csv
+        | otherwise = case M.lookup name (shTables sheets) of
+            Just table | tbShape table == Listed -> withNumbers (map trName (tbRows table)) csv
+            _ -> csv
+
+-- | The book once every row of @flows.csv@ that names this flow says this instead. Without such a row, the book as it is.
+refiledBook :: UUID -> (FlowRow -> FlowRow) -> RecipeBook -> Either Text RecipeBook
+refiledBook flow said book
+    | M.null named = Right book
+    | otherwise = first (T.intercalate "; " . NE.toList) (withRows M.empty (M.map said named) book)
+  where
+    named :: Map FlowKey FlowRow
+    named = M.filter ((== Just flow) . flId) (shFlows (bookSheets book))
+
+-- | A list with these numbers, in the order of its lines, where it has none.
+withNumbers :: [RowKey] -> CsvText -> CsvText
+withNumbers names csv = setCells (M.mapKeysMonotonic (,column) (M.restrictKeys numbers unnumbered)) (withColumn column numbers csv)
+  where
+    ColumnName column = rowColumn
+
+    numbers :: Map Int Text
+    numbers = M.fromDistinctAscList (zip (map alLine (csvRows csv)) (map rowText names))
+
+    unnumbered :: Set Int
+    unnumbered = S.fromList [line | AtLine line written <- csvRows csv, lookup column (zip (csvHeader csv) written) == Just ""]
+
+-- | The cells that a row now fills with something else.
+differing :: (row -> Map Text Text) -> row -> row -> Map Text Text
+differing cells before after = M.differenceWith (\new old -> if new == old then Nothing else Just new) (cells after) (cells before)
+
+-- | The cells of rows given by their name, by line and column of the text whose first argument is the column of the names.
+atTheirLines :: Text -> Map Text (Map Text Text) -> CsvText -> Map (Int, Text) Text
+atTheirLines naming rows csv =
+    M.fromList
+        [ ((line, column), value)
+        | AtLine line written <- csvRows csv
+        , Just cells <- [lookup naming (zip (csvHeader csv) written) >>= (`M.lookup` rows)]
+        , (column, value) <- M.toList cells
+        ]
+
+-- | What a row of @suppliers.csv@ writes in each of its columns, its name aside.
+supplierCells :: SupplierRow -> Map Text Text
+supplierCells row = M.union written (M.fromList [(column, "") | ColumnName column <- fold (M.lookup "suppliers" reservedColumns), column /= "suppliers"])
+  where
+    written :: Map Text Text
+    written = M.fromList $ case row of
+        Made (Variant (RecipeName recipe) (RowKey variant)) -> [("recipe", recipe), ("variant", variant)]
+        Ordinary said found ->
+            [ ("database", homeText (swDatabase said))
+            , ("process", swProcess said)
+            , ("place", swPlace said)
+            , ("product", swProduct said)
+            , ("unit", swUnit said)
+            , ("id", foldMap (\one -> UUID.toText (siActivity one) <> "_" <> UUID.toText (siProduct one)) found)
+            ]
+
+    homeText :: SupplierHome -> Text
+    homeText = \case
+        Here -> ""
+        In (DatabaseName name) -> name
+
+-- | What a row of @flows.csv@ writes in each of its columns, its name aside.
+flowCells :: FlowRow -> Map Text Text
+flowCells row =
+    M.fromList
+        [ ("name", flName row)
+        , ("compartment", flCompartment row)
+        , ("subcompartment", flSubcompartment row)
+        , ("unit", flUnit row)
+        , ("cas", flCas row)
+        , ("id", foldMap UUID.toText (flId row))
+        , ("new", foldMap cellReasonText (flNew row))
+        ]
+
 {- | What does not serve in a model that reads: a column no recipe reads, a row no
 cell names, a name that is also the one of a function. It protects the person, so
 only a write asks for it, never a rebuild nor a replay: a rule added here cannot
 stop a database that exists.
 -}
 judge :: RecipeBook -> [Text]
-judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" AsSupplier suppliers <> unused "flows.csv" AsFlow flows <> likeFunctions))
+judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" (S.map supplierText (M.keysSet (suppliersTaken sheets))) suppliers <> unused "flows.csv" (S.fromList (concatMap (keysNamed sheets) (filter ((== AsFlow) . rdUse) (S.toList readings)))) flows <> likeFunctions))
   where
     sheets :: Sheets
     sheets = bkSheets book
@@ -850,18 +954,11 @@ judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (sh
     suppliers = [key | SupplierKey key <- M.keys (shSuppliers sheets)]
     flows = [key | FlowKey key <- M.keys (shFlows sheets)]
 
-    unused :: FileName -> Use -> [Text] -> [Problem]
-    unused file use keys = [inFile file (key <> " is used by no cell") | key <- keys, key `S.notMember` named]
-      where
-        named :: Set Text
-        named =
-            S.fromList
-                [ key
-                | Reading table column use' <- S.toList readings
-                , use' == use
-                , row <- foldMap tbRows (M.lookup table (shTables sheets))
-                , Right (Points key) <- [readCell id (cellText column (trCells row))]
-                ]
+    unused :: FileName -> Set Text -> [Text] -> [Problem]
+    unused file named keys = [inFile file (key <> " is used by no cell") | key <- keys, key `S.notMember` named]
+
+    supplierText :: SupplierKey -> Text
+    supplierText (SupplierKey key) = key
 
     likeFunctions :: [Problem]
     likeFunctions =
@@ -873,6 +970,14 @@ judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (sh
 
     functions :: [Text]
     functions = "total" : functionNames
+
+-- | How the lines take each supplier that a cell names: one only handed wastes supplies nothing.
+suppliersTaken :: Sheets -> Map SupplierKey (Set Taken)
+suppliersTaken sheets = M.fromListWith S.union [(SupplierKey key, S.singleton taken) | one@(Reading _ _ (AsSupplier taken)) <- nubOrd (svReadings (survey sheets)), key <- keysNamed sheets one]
+
+-- | What the cells of a column name, those that say why they name nothing aside.
+keysNamed :: Sheets -> Reading -> [Text]
+keysNamed sheets (Reading table column _) = [key | row <- foldMap tbRows (M.lookup table (shTables sheets)), Right (Points key) <- [readCell id (cellText column (trCells row))]]
 
 sheetsOf :: Tables -> Map RecipeName Recipe -> Checked Sheets
 sheetsOf tables recipes = refusing (svProblems (survey sheets) <> concatMap (sourceProblems (M.map (\table -> (table, rowNames (Just table))) (tsTables tables))) (tsSources tables)) sheets
@@ -1012,7 +1117,7 @@ data Reading = Reading
     deriving (Eq, Ord)
 
 data Use
-    = AsSupplier
+    = AsSupplier !Taken
     | AsFlow
     | AsNumber
     | -- | It names a row of this table.
@@ -1104,7 +1209,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
     target says atHand = \case
         Emits ref -> named says atHand AsFlow ref
         Draws ref -> named says atHand AsFlow ref
-        Buys _ (FromCell ref) -> named says atHand AsSupplier ref
+        Buys taken (FromCell ref) -> named says atHand (AsSupplier taken) ref
         Buys _ (FromRecipe bought column) -> case (M.lookup bought (shRecipes sheets), column) of
             (Nothing, _) -> wrong (says (noRecipe bought))
             (Just _, Just (ColumnName which)) -> named says atHand (AsVariantOf bought) (OwnColumn which)
@@ -1177,7 +1282,7 @@ conflicts readings =
   where
     kindOf :: Use -> Maybe Text
     kindOf = \case
-        AsSupplier -> Just "a supplier"
+        AsSupplier _ -> Just "a supplier"
         AsFlow -> Just "a flow"
         AsNumber -> Just "a number"
         AsKeyOf _ -> Just "a key"
@@ -1199,7 +1304,7 @@ cellProblems sheets (Reading name written use) = case M.lookup name (shTables sh
         Shown -> Nothing
         AsNumber -> Nothing
         AsKeyOf _ -> Nothing
-        AsSupplier -> Nothing
+        AsSupplier _ -> Nothing
         AsFlow -> Nothing
         AsVariantOf _ -> Nothing
     against text = case use of
@@ -1210,7 +1315,7 @@ cellProblems sheets (Reading name written use) = case M.lookup name (shTables sh
             | otherwise -> says (text <> ", which is not a number")
         AsKeyOf table -> inTable table text
         AsOwner table -> inTable table text
-        AsSupplier -> pointing text (\key -> if M.member (SupplierKey key) (shSuppliers sheets) then Nothing else Just "which suppliers.csv does not hold")
+        AsSupplier _ -> pointing text (\key -> if M.member (SupplierKey key) (shSuppliers sheets) then Nothing else Just "which suppliers.csv does not hold")
         AsFlow -> pointing text (\key -> if M.member (FlowKey key) (shFlows sheets) then Nothing else Just "which flows.csv does not hold")
         AsVariantOf recipe -> pointing text (\key -> if RowKey key `S.member` known then Nothing else Just (let RecipeName bought = recipe in "and " <> bought <> " has no such variant"))
 
@@ -1228,7 +1333,7 @@ cellProblems sheets (Reading name written use) = case M.lookup name (shTables sh
         AsKeyOf table -> rowNames (M.lookup table (shTables sheets))
         AsOwner table -> rowNames (M.lookup table (shTables sheets))
         AsVariantOf recipe -> variantsOf sheets recipe
-        AsSupplier -> S.empty
+        AsSupplier _ -> S.empty
         AsFlow -> S.empty
         AsNumber -> S.empty
         Shown -> S.empty

@@ -3,6 +3,7 @@
 module HistorySpec (spec) where
 
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -11,12 +12,14 @@ import Test.Hspec
 
 import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), SharedProduct (..), SpreadEdit (..), oneProduct)
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), SharedProduct (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
 import Database.History
 import Database.Journal (Change (..), CreatedProcess (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), ProductsChange (..), Refiling (..), Stated (..), noteFrom, nothingStated)
+import Database.Rebuild (RecipesWritten (..))
+import Database.RecipeFile (Variant (..))
 import SubstanceRegistry (Cas (..), readCas, validCas)
 import TestHelpers (createdAs, modelDividingBy)
-import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
+import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessRef (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
 import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sugarMade, threeMade, writtenFactory)
 
 bread :: AuthoredActivity
@@ -101,6 +104,36 @@ spec = describe "Database.History" $ do
         it "tells apart one product stated in another unit" $
             told (OneProduct sugar) (SharedByProperty Price (AtLeastTwo sugar{apUnit = "t"} syrup []))
                 `shouldBe` [(changed, ["shared by price", "now makes white sugar (t)", "now makes molasses", "no longer makes white sugar (kg)"])]
+
+    describe "a process model" $ do
+        let farm = [("IN organic", Just "f1_c"), ("TR conventional", Just "f2_c")]
+            wrote files made = Entry "t" Nothing Nothing (Change nothingStated (RecipesChanged RecipesWritten{rwFiles = M.fromList files, rwFlows = mempty, rwMade = M.fromList [(Variant recipe key, processOf <$> ref) | (recipe, variants) <- made, (key, ref) <- variants]}))
+            processOf ref = ProcessRef (authoredActivityUUID ref "IN") (authoredProductUUID "seed cotton" "kg")
+            told = map (\line -> (hlSummary line, hlDetails line)) . describeJournal (namerFor Nothing)
+
+        it "says the files written, then how many processes were made and removed" $
+            told
+                [ wrote [("farm.toml", Just ""), ("chain.csv", Just "")] [("farm", farm)]
+                , Entry "t" Nothing Nothing (Change nothingStated (Deleted ["a_b"]))
+                , wrote [("chain.csv", Just "")] [("farm", [("TR conventional", Nothing), ("ML", Just "f3_c")]), ("ginning", [("ML", Just "g_c")])]
+                ]
+                `shouldBe` [ ("Wrote the process model: chain.csv, farm.toml", ["Made 2 processes"])
+                           , ("Deleted 1 process", ["\"a_b\""])
+                           , ("Wrote the process model: chain.csv", ["Made 2 processes", "Removed 1 process"])
+                           ]
+
+        it "says neither when the processes stay the same, a recipe under another file name included" $
+            told [wrote [("farm.toml", Just "")] [("farm", farm)], wrote [("farm.toml", Nothing), ("growing.toml", Just "")] [("farm", [(key, Nothing) | (key, _) <- farm]), ("growing", farm)]]
+                `shouldBe` [ ("Wrote the process model: farm.toml", ["Made 2 processes"])
+                           , ("Wrote the process model: growing.toml", ["Removed the file farm.toml"])
+                           ]
+
+        it "is said to draw a flow filed elsewhere when no process written by hand exchanged it" $
+            told [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [SubcompartmentLine (Refiling UUID.nil (NamedSubcompartment "river") UUID.nil 0)]))]
+                `shouldBe` [("Corrected 1 flow", [UUID.toText UUID.nil <> " filed river, in the process model"])]
+
+        it "names no file when a write only made what had been waiting" $
+            told [wrote [] [("farm", farm)]] `shouldBe` [("Wrote the process model", ["Made 2 processes"])]
 
     it "says a database written from an empty one modifies no original" $ do
         let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))

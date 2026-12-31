@@ -47,6 +47,7 @@ import Database.Author (
     ExchangeSelector (..),
     FlowEdit (..),
     FlowRef (..),
+    IdentityWords (..),
     Minted (..),
     ResolvedInsert (..),
     SharedProduct (..),
@@ -60,10 +61,12 @@ import Database.Author (
     authoredProducts,
     describeSelector,
     editingContext,
+    identityOf,
     lineSelector,
     nameAdded,
     nameChosen,
     oneProduct,
+    spelledBy,
     validateAuthored,
     validateRecorded,
     withStatedUnits,
@@ -420,6 +423,21 @@ spec = do
                     case validateAuthored ctx [baseActivity{aaProducts = oneProduct "cheese" 1 "kilo"}] of
                         Right _ -> expectationFailure "expected a refusal naming both units"
                         Left errs -> errs `shouldSatisfy` any (isInfixOf "unit \"kilo\" could be \"kg\" or \"kilogram\"")
+
+            -- A unit row is named by whichever database brought it: the
+            -- identifier minted under the other name is still the process's own.
+            describe "the identity its words give" $ do
+                let words' = IdentityWords{iwProcess = "Dairy", iwPlace = "FR", iwProduct = "cheese", iwUnit = "kilogram"}
+                    mintedIn unit = ProcessRef (authoredActivityUUID "Dairy" "FR") (authoredProductUUID "cheese" unit)
+                    withWords check = withSpellings $ \cfg -> check (contextOf fixtureDb){acUnitConfig = cfg}
+                it "is the recorded one when another spelling of its unit gives it" $
+                    withWords $ \ctx -> do
+                        identityOf ctx words' (Just (NE.singleton (mintedIn "kg"))) `shouldBe` mintedIn "kg"
+                        spelledBy ctx words' (mintedIn "kg") `shouldBe` True
+                it "is its own when no spelling gives the recorded one" $
+                    withWords $ \ctx -> do
+                        identityOf ctx words' (Just (NE.singleton (mintedIn "t"))) `shouldBe` mintedIn "kilogram"
+                        spelledBy ctx words' (mintedIn "t") `shouldBe` False
 
             it "links a local supplier by UUIDs, never by process id" $ do
                 -- Process ids renumber on every rebuild; an embedded one would

@@ -1365,7 +1365,9 @@ description r = case r of
         \only at one. Filing hands every exchange of the flow to the flow of the \
         \same name, medium and unit the database files there. Scores may move. \
         \Holds for every process exchanging the flow. Answer: casSet, \
-        \casUnchanged, subcompartmentSet, subcompartmentUnchanged, by flow id. \
+        \casUnchanged, subcompartmentSet, subcompartmentUnchanged, by flow id, \
+        \and modelMoved, how many exchanges of the processes a process model \
+        \computes went to the flow filed there: its files name that flow since. \
         \Refused: a text that is not a CAS number, a subcompartment the database \
         \files no such flow at (the answer lists those it does), a flow of a database this one depends on (correct it there), \
         \databases read from the engine's configuration."

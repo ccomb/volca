@@ -40,6 +40,8 @@ import Database.Manager (
     DatabaseManager (..),
     LoadedDatabase (..),
     initDatabaseManager,
+    loadDatabase,
+    unloadDatabase,
  )
 import Database.Rebuild (insertActivities)
 import Database.Scenarios (dropScenario, listScenarios, saveScenario, savedForExport)
@@ -208,6 +210,13 @@ spec = around_ withScratchDataDir $ describe "Database.Edit copy primitive" $ do
             dbRecipes copied `shouldBe` dbRecipes source
             supplierHeld farmRef diggerRef copied `shouldBe` [True]
             S.fromList (map cdlSourceDatabase (dbCrossDBLinks copied)) `shouldBe` S.singleton "background"
+
+    it "gives the copy back with its model once unloaded, by the journal it took along" $
+        withWater $ \manager -> do
+            copied <- either (fail . T.unpack) (pure . ldDatabase) =<< copyDatabase manager "model" "model-2"
+            unloadDatabase manager "model-2" `shouldReturn` Right ()
+            reopened <- either (fail . T.unpack) (pure . ldDatabase . fst) =<< loadDatabase manager "model-2"
+            reopened `shouldHoldAs` copied
 
     it "refuses to overwrite an existing database name" $ do
         manager <- initDatabaseManager defaultConfig NoCache

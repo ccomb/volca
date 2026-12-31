@@ -23,11 +23,11 @@ module Database.History (
 import Control.Applicative ((<|>))
 import Control.Monad (mfilter)
 import Data.Foldable (asum)
-import Data.List (find)
+import Data.List (find, mapAccumL)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -70,6 +70,8 @@ import Database.Journal (
     Stated (..),
     noteText,
  )
+import Database.Rebuild (RecipesWritten (..), withChanges)
+import Database.RecipeFile (FileName (..), Variant)
 import SubstanceRegistry (casText, statedCas)
 import Types (
     Activity (..),
@@ -155,13 +157,29 @@ namerFor = \case
     rowTitled :: ResolvedRow -> Text
     rowTitled row = titled (activityName (resolvedActivity row)) (activityLocation (resolvedActivity row))
 
+{- | Every line of a journal, said. All of it, before a reader keeps a part: what
+a write of the process model made is told from what those before had made.
+-}
 describeJournal :: Namer -> [JournalEvent] -> [HistoryLine]
-describeJournal namer = map line
+describeJournal namer = snd . mapAccumL line M.empty
   where
-    line event =
+    line :: M.Map Variant ProcessRef -> JournalEvent -> (M.Map Variant ProcessRef, HistoryLine)
+    line madeBefore event =
         let Change (Stated note source) op = jeOp event
-            (summary, details) = describeOp namer op
-         in HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details
+            (summary, details) = describeOp namer madeBefore op
+         in (madeSince op madeBefore, HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details)
+
+-- | What the process model makes once this change is done, given what it made before.
+madeSince :: JournalOp -> M.Map Variant ProcessRef -> M.Map Variant ProcessRef
+madeSince = \case
+    RecipesChanged written -> withChanges (rwMade written)
+    Created _ -> id
+    Replaced _ _ -> id
+    Deleted _ -> id
+    Edited _ _ -> id
+    ParametersEdited _ -> id
+    FlowsEdited _ -> id
+    ProductsSet _ -> id
 
 -- | A history without who signed its changes, for these public names and any other their accounts signed with.
 unsignedBy :: S.Set Text -> [HistoryLine] -> [HistoryLine]
@@ -170,8 +188,9 @@ unsignedBy names history = [line{hlBy = mfilter ((`S.notMember` accounts) . auth
     accounts :: S.Set Text
     accounts = accountsNamed names (mapMaybe hlBy history)
 
-describeOp :: Namer -> JournalOp -> (Text, [Text])
-describeOp namer = \case
+-- | A change in a sentence, and each line it touched, given what the process model made before it.
+describeOp :: Namer -> M.Map Variant ProcessRef -> JournalOp -> (Text, [Text])
+describeOp namer madeBefore op = case op of
     Created processes ->
         ("Added " <> counted (length processes) "process" "processes", concatMap created processes)
     Replaced target act ->
@@ -186,7 +205,26 @@ describeOp namer = \case
         ("Corrected " <> counted (length flowLines) "flow" "flows", map (describeFlowLine namer) flowLines)
     ProductsSet change ->
         ("Changed the products of " <> activityNamed namer (pcProcess change), describeProducts (pcBefore change) (pcProducts change))
+    RecipesChanged written ->
+        ( "Wrote the process model" <> naming ": " (M.keys (M.filter isJust (rwFiles written)))
+        , ["Removed the " <> (if M.size gone == 1 then "file" else "files") <> naming " " (M.keys gone) | let gone = M.filter isNothing (rwFiles written), not (M.null gone)]
+            <> tally "Made" (now S.\\ earlier)
+            <> tally "Removed" (earlier S.\\ now)
+        )
   where
+    -- By process: a recipe under another file name makes the same ones.
+    earlier, now :: S.Set ProcessRef
+    earlier = S.fromList (M.elems madeBefore)
+    now = S.fromList (M.elems (madeSince op madeBefore))
+
+    naming :: Text -> [FileName] -> Text
+    naming before = \case
+        [] -> ""
+        files -> before <> T.intercalate ", " [name | FileName name <- files]
+
+    tally :: Text -> S.Set ProcessRef -> [Text]
+    tally what refs = [what <> " " <> counted (S.size refs) "process" "processes" | not (S.null refs)]
+
     -- A created process, then each of its lines whose amount the person typed: the others are the call's, as an edit's are.
     created :: CreatedProcess -> [Text]
     created (CreatedProcess act pids) =
@@ -353,7 +391,7 @@ describeFlowLine namer = \case
     CasLine flow cas before ->
         "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
     SubcompartmentLine (Refiling flow place _ moved) ->
-        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> counted moved "exchange" "exchanges"
+        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> (if moved == 0 then "the process model" else counted moved "exchange" "exchanges")
 
 parameterValue :: Parameter -> Text
 parameterValue parameter = value (parameterDefinition parameter) <> maybe "" (" " <>) (parameterUnit parameter)

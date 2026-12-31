@@ -27,6 +27,7 @@ module Database.Block (
     writtenRow,
     madeProcesses,
     madeByModel,
+    askedFor,
     refuseMade,
     processesAlone,
     blockProducts,
