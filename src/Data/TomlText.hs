@@ -38,6 +38,7 @@ import Numeric (showHex)
 import qualified TOML
 
 import Data.CsvText (withoutMark)
+import Data.Indexing (paired)
 import EcoSpold.Common (formatPlain)
 
 -- | What the author of a kind of file expects of it, which its text does not tell.
@@ -356,20 +357,10 @@ inPlaces end key = go
 same, else the one of the same name, else the one that differs by its name only.
 -}
 matched :: Layout -> [Object] -> [Block] -> [Maybe Block]
-matched layout items blocks = [M.lookup place found | place <- [0 .. length items - 1]]
+matched layout items blocks = map (fmap fst) (paired [says (==), says sameName, says sameButName] items [(block, one) | block <- blocks, Just one <- [blockSays block]])
   where
-    found :: M.Map Int Block
-    found = fst (foldl' (flip pass) (M.empty, [(block, says) | block <- blocks, Just says <- [blockSays block]]) [(==), sameName, sameButName])
-
-    pass :: (Object -> Object -> Bool) -> (M.Map Int Block, [(Block, Object)]) -> (M.Map Int Block, [(Block, Object)])
-    pass alike start = foldl' take' start (zip [0 ..] items)
-      where
-        take' :: (M.Map Int Block, [(Block, Object)]) -> (Int, Object) -> (M.Map Int Block, [(Block, Object)])
-        take' (held, left) (place, item)
-            | place `M.member` held = (held, left)
-            | otherwise = case break (alike item . snd) left of
-                (before, (block, _) : after) -> (M.insert place block held, before <> after)
-                (_, []) -> (held, left)
+    says :: (Object -> Object -> Bool) -> Object -> (Block, Object) -> Bool
+    says alike item = alike item . snd
 
     sameName, sameButName :: Object -> Object -> Bool
     sameName a b = not (KM.null (fst (named a))) && fst (named a) == fst (named b)

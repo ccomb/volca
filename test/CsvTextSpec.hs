@@ -3,7 +3,7 @@
 -- | A CSV text read so that what is not changed is printed back as it was.
 module CsvTextSpec (spec) where
 
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -73,3 +73,32 @@ spec = do
             (showCsv . withColumn "row" (M.fromList [(2, "1"), (4, "2")]) <$> readCsv "a\nx\n\ny\n") `shouldBe` Right "row,a\n1,x\n\n2,y\n"
         it "leaves a text that has it" $
             (showCsv . withColumn "row" (M.fromList [(2, "9")]) <$> readCsv "a,row\nx,1\n") `shouldBe` Right "a,row\nx,1\n"
+
+    describe "gridSaying" $ do
+        let mills = "mill, power ,note\r\n\"A\",1,\"said \"\"so\"\"\"\r\n\r\nB,\"2\",\r\nC,3,x"
+            saying columns rows = gridSaying "mill" (Grid columns rows) mills
+        prop "leaves a text that says it already as it is" $ \(PlainCsv t) ->
+            (readCsv t >>= \csv -> gridSaying "cab" (gridOf csv) t) == Right t
+        it "changes a cell and leaves the others as they were written" $
+            saying ["mill", "power", "note"] [["A", "1", "said \"so\""], ["B", "2.5", ""], ["C", "3", "x"]]
+                `shouldBe` Right (T.replace "\"2\"" "2.5" mills)
+        it "adds a row, and takes one out with nothing else" $ do
+            saying ["mill", "power", "note"] [["A", "1", "said \"so\""], ["B", "2", ""], ["C", "3", "x"], ["D", "4", "a, b"]]
+                `shouldBe` Right (mills <> "\r\nD,4,\"a, b\"\r\n")
+            saying ["mill", "power", "note"] [["A", "1", "said \"so\""], ["C", "3", "x"]]
+                `shouldBe` Right (T.replace "B,\"2\",\r\n" "" mills)
+        it "adds a column, and takes one out" $ do
+            saying ["mill", "power", "loss", "note"] [["A", "1", "0.1", "said \"so\""], ["B", "2", "", ""], ["C", "3", "0.3", "x"]]
+                `shouldBe` Right "mill, power ,loss,note\r\n\"A\",1,0.1,\"said \"\"so\"\"\"\r\n\r\nB,\"2\",,\r\nC,3,0.3,x"
+            saying ["mill", "note"] [["A", "said \"so\""], ["B", ""], ["C", "x"]]
+                `shouldBe` Right "mill,note\r\n\"A\",\"said \"\"so\"\"\"\r\n\r\nB,\r\nC,x"
+        it "follows a row that changes its name, and rows that change places" $ do
+            saying ["mill", "power", "note"] [["Z", "1", "said \"so\""], ["B", "2", ""], ["C", "3", "x"]] `shouldBe` Right (T.replace "\"A\"" "Z" mills)
+            saying ["mill", "power", "note"] [["C", "3", "x"], ["A", "1", "said \"so\""], ["B", "2", ""]]
+                `shouldBe` Right "mill, power ,note\r\nC,3,x\r\n\"A\",1,\"said \"\"so\"\"\"\r\n\r\nB,\"2\",\r\n"
+        it "writes a table from nothing, and keeps the mark a spreadsheet puts first" $ do
+            gridSaying "mill" (Grid ["mill", "note"] [["A", "1, 2"]]) "" `shouldBe` Right "mill,note\nA,\"1, 2\"\n"
+            gridSaying "mill" (Grid ["mill"] [["A"], ["B"]]) "\xFEFF\&mill\nA\n" `shouldBe` Right "\xFEFF\&mill\nA\nB\n"
+        it "refuses a row of another width, a row that holds nothing, and no column at all" $
+            forM_ [Grid ["mill", "note"] [["A"]], Grid ["mill"] [["A"], [" "]], Grid [] []] $ \grid ->
+                gridSaying "mill" grid mills `shouldSatisfy` either (const True) (const False)

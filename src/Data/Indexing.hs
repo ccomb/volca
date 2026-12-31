@@ -1,3 +1,5 @@
+{-# LANGUAGE ScopedTypeVariables #-}
+
 {- | Building an index asserts that the key determines the value. This module
 holds the three things there are to do when a key turns out not to.
 
@@ -15,12 +17,15 @@ Keeping all the rows instead of refusing is 'groupInOrder'. Not
 @'Data.Map.fromListWith' (flip (<>))@: that appends each row at the end of its
 key's list, copying the list every time, and a key carrying half a million rows
 then takes a minute to group.
+
+'paired' is for two versions of a list, whose rows no key tells for certain.
 -}
 module Data.Indexing (
     repeated,
     collisions,
     uniqueIndex,
     groupInOrder,
+    paired,
 ) where
 
 import Data.List.NonEmpty (NonEmpty (..))
@@ -55,3 +60,20 @@ put at the head of its key's list and each list reversed once.
 -}
 groupInOrder :: (Ord k) => [(k, v)] -> M.Map k (NonEmpty v)
 groupInOrder kvs = M.map NE.reverse (M.fromListWith (<>) [(k, v :| []) | (k, v) <- kvs])
+
+{- | For each row, the one it was in another version of the list, each of those
+taken once. The ways of being alike are tried in turn over all the rows, so that
+a row that is the same is not taken by one that only looks like it.
+-}
+paired :: forall a b. [a -> b -> Bool] -> [a] -> [b] -> [Maybe b]
+paired ways rows before = [M.lookup place found | place <- [0 .. length rows - 1]]
+  where
+    found :: M.Map Int b
+    found = fst (foldl' (\state alike -> foldl' (settle alike) state (zip [0 ..] rows)) (M.empty, before) ways)
+
+    settle :: (a -> b -> Bool) -> (M.Map Int b, [b]) -> (Int, a) -> (M.Map Int b, [b])
+    settle alike (held, left) (place, row)
+        | place `M.member` held = (held, left)
+        | otherwise = case break (alike row) left of
+            (others, one : after) -> (M.insert place one held, others <> after)
+            (_, []) -> (held, left)
