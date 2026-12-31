@@ -153,6 +153,7 @@ library
                      , API.Types.ScoreDifference
                      , API.Types.MethodComparison
                      , API.Types.MethodEdit
+                     , API.Types.Recipes
                      , API.JsonOptions
                      , API.DatabaseHandlers
                      , API.Auth
@@ -170,6 +171,7 @@ library
                      , CLI.Parser
                      , CLI.Command
                      , CLI.Client
+                     , CLI.Recipes
                      , CLI.Render
                      , CLI.Repl
                      , EcoSpold.Common
@@ -492,6 +494,9 @@ test-suite lca-tests
                      , RecipeFileSpec
                      , RecipeSpec
                      , RecipeRebuildSpec
+                     , RecipeFolderSpec
+                     , RecipeHttpSpec
+                     , RecipeScoresSpec
                      , RecipeWriteSpec
                      , RecipeJournalSpec
                      , RecordedSupplierSpec

@@ -39,6 +39,7 @@ module Database.RecipeFile (
     TableRow (..),
     SourceRow (..),
     readTables,
+    reservedHeader,
     rowPlace,
     cellText,
 
@@ -322,6 +323,10 @@ reservedColumns =
         , ("flows", ["flows", "name", "compartment", "subcompartment", "unit", "cas", "id", "new"])
         , ("sources", ["table", "row", "column", "unit", "source"])
         ]
+
+-- | The first line of a table the engine reads by itself, empty for any other table.
+reservedHeader :: TableName -> Text
+reservedHeader name = T.intercalate "," [column | ColumnName column <- fold (M.lookup name reservedColumns)]
 
 data FileKind = CsvFile !TableName | TomlFile !RecipeName
 

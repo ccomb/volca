@@ -908,7 +908,8 @@ class Client:
         except requests.HTTPError:
             if r.status_code == 422 and r.text.startswith(CHAIN_REFUSED_PREFIX):
                 raise ChainRefused(r.text, status_code=r.status_code, body=r.text) from None
-            body = r.text[:200]
+            # The engine's refusals are plain sentences that name every fault; only a proxy's page is cut.
+            body = r.text[:200] if r.text.lstrip().startswith("<") else r.text
             raise VolcaError(
                 f"{r.status_code} {r.reason} for {r.request.method} {r.url}: {body}",
                 status_code=r.status_code,
@@ -4168,6 +4169,56 @@ class Client:
             **self._stated(note, source, "edit_flows"),
         }
         return self._call("edit_flows", body=body, db_name=self._db(db_name))
+
+    def get_recipes(self, *, db_name: str | None = None) -> dict:
+        """The process model of the database: the recipes and tables it makes
+        a family of processes from::
+
+            model = client.get_recipes()
+            model["files"]    # {"bread.toml": "name = ...", "bakery.csv": "bakery,place\\n..."}
+            model["blocked"]  # [{"reason": "bakery.csv, south: power is empty", "variants": [...]}]
+
+        The other keys are those of :meth:`write_recipes`, for a write of
+        these same files now, but ``made`` is empty: ``ready`` names what a
+        write would make, by recipe and variant. A database without a model
+        answers no file.
+        Needs wire revision 169.
+        """
+        self._require_wire(169, "get_recipes", engine_hint="0.22.0")
+        return self._call("get_recipes", db_name=self._db(db_name))
+
+    def write_recipes(
+        self,
+        files: Mapping[str, str | None],
+        *,
+        note: str | None = None,
+        source: dict | None = None,
+        db_name: str | None = None,
+    ) -> dict:
+        """Write files of the process model of the database, by name, and
+        compute its processes again::
+
+            told = client.write_recipes({"bakery.csv": "bakery,place,power\\nnorth,IN,900\\n", "old.toml": None})
+            [one["processId"] for one in told["made"]]
+
+        A file sent replaces the one of its name, ``None`` removes it, and a
+        file not named stays. All or nothing: a refusal lists every fault, by
+        file and row.
+
+        A row that lacks a value is no failure: its process is not made, and
+        ``blocked`` says what is missing. The other keys: ``made`` and
+        ``removed`` (the processes this write added and took out),
+        ``uncounted`` (the lines that give nothing), ``lost``, ``elsewhere``
+        and ``several`` (the suppliers no longer where they were found),
+        ``changed`` (the rows that name something else than before),
+        ``warnings``, and ``files``, with the identifiers the engine found.
+
+        ``note`` and ``source`` are those of :meth:`edit_exchanges`. Needs
+        wire revision 169.
+        """
+        self._require_wire(169, "write_recipes", engine_hint="0.22.0")
+        body = {"files": dict(files), **self._stated(note, source, "write_recipes")}
+        return self._call("write_recipes", body=body, db_name=self._db(db_name))
 
     def database_history(self, *, db_name: str | None = None) -> list[dict]:
         """Every change made to the database, oldest first::

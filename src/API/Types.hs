@@ -19,6 +19,7 @@ module API.Types (
     module API.Types.Impacts,
     module API.Types.MethodComparison,
     module API.Types.MethodEdit,
+    module API.Types.Recipes,
 ) where
 
 import API.Types.Activity
@@ -30,3 +31,4 @@ import API.Types.Formula
 import API.Types.Impacts
 import API.Types.MethodComparison
 import API.Types.MethodEdit
+import API.Types.Recipes

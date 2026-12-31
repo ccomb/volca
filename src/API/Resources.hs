@@ -29,6 +29,7 @@ module API.Resources (
     mcpName,
     fromMcpName,
     description,
+    exampleModel,
     params,
     requiredParams,
     optionalParams,
@@ -42,6 +43,7 @@ module API.Resources (
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Database.RecipeFile (reservedHeader)
 import Groups (maxGroups)
 import Impact.Substances (substancesNamed)
 import MonteCarlo (largestExactInteger, maxIterations)
@@ -49,6 +51,35 @@ import Network.HTTP.Types.Method (StdMethod (..))
 import ReducedModel (maxProcesses)
 import Types (Permission (..))
 import Usage (UsageKind (..))
+
+-- | The shortest process model that computes, as an assistant is shown it: each file with its text.
+exampleModel :: [(Text, Text)]
+exampleModel =
+    [
+        ( "bread.toml"
+        , T.unlines
+            [ "name = \"Bread\""
+            , "variants = \"bakery\""
+            , "process = \"bread production, {bakery}\""
+            , "place = \"{place}\""
+            , "product = { name = \"bread\", amount = 1, unit = \"kg\" }"
+            , "[[inputs]]"
+            , "line = \"electricity\""
+            , "supplier = \"grid\""
+            , "amount = \"power / output\""
+            , "unit = \"kWh\""
+            ]
+        )
+    , ("bakery.csv", T.unlines ["bakery,place,grid,power,output", "north,IN,grid_in,900,3000", "south,TR,grid_tr,700,2000"])
+    ,
+        ( "suppliers.csv"
+        , T.unlines
+            [ "suppliers,database,process,place,product,unit,id,recipe,variant"
+            , "grid_in,background,electricity supply,IN,electricity,kWh,,,"
+            , "grid_tr,background,electricity supply,TR,electricity,kWh,,,"
+            ]
+        )
+    ]
 
 {- | Every operation Volca exposes through its user-facing surfaces.
 
@@ -134,6 +165,8 @@ data Resource
     | DatabaseHistory
     | EditDatabaseParameters
     | EditFlows
+    | GetRecipes
+    | WriteRecipes
     | ListScenarios
     | SaveScenario
     | DropScenario
@@ -256,6 +289,8 @@ resourceMutates r = case r of
     DatabaseHistory -> False
     EditDatabaseParameters -> True
     EditFlows -> True
+    GetRecipes -> False
+    WriteRecipes -> True
     ListScenarios -> False
     SaveScenario -> True
     DropScenario -> True
@@ -354,6 +389,9 @@ resourceNeeds r = case r of
     -- Its reply names the parameters the caller wrote and the processes that moved, no amount.
     EditDatabaseParameters -> Nothing
     EditFlows -> Nothing
+    -- The write answers the files back, amounts and all.
+    GetRecipes -> Just ReadInventory
+    WriteRecipes -> Just ReadInventory
     -- Values a caller chose, never the database's.
     ListScenarios -> Nothing
     SaveScenario -> Nothing
@@ -436,6 +474,8 @@ resourceUsage r = case r of
     DatabaseHistory -> Nothing
     EditDatabaseParameters -> Nothing
     EditFlows -> Nothing
+    GetRecipes -> Nothing
+    WriteRecipes -> Nothing
     ListScenarios -> Nothing
     SaveScenario -> Nothing
     DropScenario -> Nothing
@@ -536,6 +576,8 @@ apiPath r = case r of
     DatabaseHistory -> Just (GET, ["db", "{dbName}", "history"])
     EditDatabaseParameters -> Just (POST, ["db", "{dbName}", "parameters"])
     EditFlows -> Just (POST, ["db", "{dbName}", "flows"])
+    GetRecipes -> Just (GET, ["db", "{dbName}", "recipes"])
+    WriteRecipes -> Just (POST, ["db", "{dbName}", "recipes"])
     ListScenarios -> Just (GET, ["db", "{dbName}", "scenarios"])
     SaveScenario -> Just (PUT, ["db", "{dbName}", "scenarios", "{name}"])
     DropScenario -> Just (DELETE, ["db", "{dbName}", "scenarios", "{name}"])
@@ -626,6 +668,8 @@ mcpName r = case r of
     DatabaseHistory -> "get_database_history"
     EditDatabaseParameters -> "edit_database_parameters"
     EditFlows -> "edit_flows"
+    GetRecipes -> "get_recipes"
+    WriteRecipes -> "write_recipes"
     ListScenarios -> "list_scenarios"
     SaveScenario -> "save_scenario"
     DropScenario -> "drop_scenario"
@@ -1371,6 +1415,50 @@ description r = case r of
         \Refused: a text that is not a CAS number, a subcompartment the database \
         \files no such flow at (the answer lists those it does), a flow of a database this one depends on (correct it there), \
         \databases read from the engine's configuration."
+    GetRecipes ->
+        "The process model of a database: the recipes and tables it makes a family \
+        \of processes from, file by file, with what a write of the same files would \
+        \do now. Answer: files, ready (what a write would make), blocked (what is \
+        \not made, by reason), uncounted (lines that give nothing, and why), lost, \
+        \elsewhere and several (suppliers no longer where they were found), \
+        \warnings. A database without a model answers no file."
+    WriteRecipes ->
+        T.concat
+            [ "LCA / ACV: make a family of processes from a table: one recipe, one \
+              \process per row, computed again at each change of a figure. For a few \
+              \processes unlike each other, create_activities. If the database has a \
+              \model, read it first (get_recipes): a file sent replaces the one of its \
+              \name.\n"
+            , "Example, two bakeries, their electricity bought from the database background:\n"
+            , T.concat [name <> ":\n" <> text | (name, text) <- exampleModel]
+            , "A table is NAME.csv; its column called NAME names each row. variants: the \
+              \table whose rows each give a process. amount: a formula \
+              \(get_formula_language) for the product's amount, reading the columns of \
+              \the row by name; [computed] names a value on the way (share = \"a / b\"). \
+              \A column called like another table holds one of its rows, read as \
+              \table.column. A table of a single row, without a column of its name, \
+              \holds for all: common.lorry. A table with a column row (1, 2, 3) is a \
+              \list: total(list; formula) sums it, for_each = \"list\" repeats a line \
+              \over it, both on the rows of the process.\n\
+              \Lines: [[inputs]] (supplier, or recipe = \"other\" for the same row of \
+              \another recipe), [[wastes]] (supplier: its treatment), [[emissions]] and \
+              \[[resources]] (flow). supplier and flow name the column holding a row of \
+              \suppliers.csv or flows.csv, never the row itself.\n\
+              \suppliers.csv: every column above; give database and id (process_id of \
+              \search_activities), or process, place, product and unit as the database \
+              \writes them. flows.csv: "
+            , reservedHeader "flows"
+            , "; new holds the \
+              \reason to create a flow, only when none has that name.\n\
+              \A figure you do not know: leave the cell empty, never invent it. It blocks \
+              \only the rows that read it: blocked says what is missing, and is no \
+              \failure. A line left out on purpose: none: reason, in its supplier's cell.\n\
+              \All or nothing: refused with every fault, by file and row. Answer: made \
+              \(process ids), removed, blocked, uncounted (lines that give nothing), \
+              \lost, elsewhere, several, changed (rows that name something else than \
+              \before), warnings. Refused on databases read from the engine's \
+              \configuration, as edit_exchanges."
+            ]
     ListScenarios ->
         "A database's scenarios: name and parameter values, as {process?, name, \
         \value}. To score one, send its values as a scoring request's parameters. \
@@ -2142,6 +2230,13 @@ params r = case r of
         [ pDatabase
         , Param "set_cas" "array" Optional "One {flow, cas} per flow: its id (search_flows gives it, with the CAS it has) and its CAS number, as 7446-09-5."
         , Param "set_subcompartment" "array" Optional "One {flow, subcompartment} per flow: its id and the subcompartment to file it at, as in ground. The database must file a flow of the same name, medium and unit there (search_flows lists them): every exchange of the flow goes to that one."
+        , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
+        , pSource
+        ]
+    GetRecipes -> [pDatabase]
+    WriteRecipes ->
+        [ pDatabase
+        , Param "files" "object" Required "The files to write, each name with its whole text: recipes (.toml) and tables (.csv). null removes the file of that name, a file not named stays as it is, and {} makes the processes nothing blocks any more."
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

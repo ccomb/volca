@@ -46,6 +46,10 @@ module API.DatabaseHandlers (
     activitiesReportToAPI,
     editDatabaseParametersHandler,
     editFlowsHandler,
+    readRecipesHandler,
+    writeRecipesHandler,
+    recipesToAPI,
+    recipesSent,
     flowsReportToAPI,
     databaseHistoryHandler,
     databaseHistoryToAPI,
@@ -170,8 +174,10 @@ import API.Types (
     AggregatesRequest (..),
     AvailableMethodCollection (..),
     BinaryContent (..),
+    BlockedAPI (..),
     BridgeGroupAPI (..),
     BridgedFlowAPI (..),
+    ChangedRowAPI (..),
     CollectionBridgesAPI (..),
     ComputedQualityReportAPI (..),
     CoverageReportAPI (..),
@@ -205,6 +211,7 @@ import API.Types (
     GapReportAPI (..),
     GeographyAPI (..),
     LoadDatabaseResponse (..),
+    MadeVariantAPI (..),
     ModelExceptionAPI (..),
     ModelParameterAPI (..),
     ModelSubstitutionAPI (..),
@@ -215,6 +222,8 @@ import API.Types (
     QualityCheckAPI (..),
     QualityOffenderAPI (..),
     QualityReportAPI (..),
+    RecipesAPI (..),
+    RecipesWriteRequest (..),
     RefDataListResponse (..),
     RefDataRowsResponse (..),
     RefDataStatusAPI (..),
@@ -231,9 +240,11 @@ import API.Types (
     SynonymGroupsResponse (..),
     SystemModelAPI (..),
     TakenProcessAPI (..),
+    UncountedAPI (..),
     UploadChunk (..),
     UploadResponse (..),
     UploadedFamily (..),
+    VariantAPI (..),
     WholeWritten (..),
     toActivityEdits,
     toAuthoredActivities,
@@ -285,6 +296,7 @@ import Database.Edit (
     Naming (..),
     NewDatabase (..),
     ParametersReport (..),
+    RecipesSent (..),
     SeveralWritten (..),
     SpareChoice (..),
     WriteRefusal (..),
@@ -295,6 +307,7 @@ import Database.Edit (
     createDatabaseHolding,
     databaseHistory,
     databaseProvenance,
+    databaseRecipes,
     deleteActivitiesInDB,
     derivationOf,
     deriveDatabase,
@@ -308,6 +321,7 @@ import Database.Edit (
     setProducts,
     supplyMissing,
     writeActivities,
+    writeRecipes,
  )
 import Database.Export (AggregatedDatasets (..), Beyond (..), Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
@@ -407,7 +421,9 @@ import Database.Manager (
     workPackage,
  )
 import qualified Database.Quality as Quality
-import Database.RecipeFile (DatabaseName (..), SupplierKey (..))
+import Database.Recipe (Blocking (..), Uncounted (..), notCountedText)
+import Database.RecipeFile (DatabaseName (..), FileName (..), FlowKey (..), LineName (..), RecipeName (..), RowKey (..), SupplierKey (..), Variant (..))
+import Database.RecipeWrite (Changed (chAfter, chBefore, chDatabase, chKey), RecipesReport (..))
 import Database.RelinkMapping (readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution)
 import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveScenario, savedForExport)
@@ -570,17 +586,17 @@ relinkResponse result =
         , rrUnresolvedAfter = rresUnresolvedAfter result
         , rrCrossDBLinks = rresCrossDBLinks result
         , rrDependsOn = rresDepsLoaded result
-        , rrKept = map keyText (mlKept model)
-        , rrElsewhere = [SupplierElsewhere (keyText key) name | (key, DatabaseName name) <- M.toList (mlElsewhere model)]
-        , rrSeveral = [SupplierInSeveral (keyText key) [name | DatabaseName name <- toList names] | (key, names) <- M.toList (mlSeveral model)]
-        , rrLost = map keyText (mlLost model)
+        , rrKept = map supplierText (mlKept model)
+        , rrElsewhere = [SupplierElsewhere (supplierText key) name | (key, DatabaseName name) <- M.toList (mlElsewhere model)]
+        , rrSeveral = [SupplierInSeveral (supplierText key) [name | DatabaseName name <- toList names] | (key, names) <- M.toList (mlSeveral model)]
+        , rrLost = map supplierText (mlLost model)
         }
   where
     model :: ModelLinks
     model = rresModel result
 
-    keyText :: SupplierKey -> Text
-    keyText (SupplierKey key) = key
+supplierText :: SupplierKey -> Text
+supplierText (SupplierKey key) = key
 
 -- | Every change made to a database, oldest first, with its reason.
 databaseHistoryHandler :: Text -> AppM [DatabaseHistoryEntry]
@@ -1156,6 +1172,63 @@ flowsReportToAPI report =
         , fosTransient = not (frPersisted report)
         , fosWarnings = frWarnings report
         }
+
+-- | The process model of a database, and what a write of the same files would do now.
+readRecipesHandler :: Text -> AppM RecipesAPI
+readRecipesHandler dbName = do
+    refuseUnlessGranted ReadInventory dbName
+    dbManager <- asks aeDbManager
+    either refuseWrite (pure . recipesToAPI) =<< liftIO (databaseRecipes dbManager dbName)
+
+{- | Write files of a process model. The answer gives every file back, whose
+tables hold the amounts, so it is refused where the reading is.
+-}
+writeRecipesHandler :: Text -> RecipesWriteRequest -> AppM RecipesAPI
+writeRecipesHandler dbName req = do
+    guardMutation
+    refuseUnlessGranted ReadInventory dbName
+    writeHandler (Right (rwqFiles req)) (statedFrom (rwqNote req) (rwqSource req)) (\manager origin stated files -> writeRecipes manager dbName origin (recipesSent stated files)) recipesToAPI
+
+recipesSent :: Stated -> M.Map Text (Maybe Text) -> RecipesSent
+recipesSent stated files = RecipesSent{stStated = stated, stFiles = M.mapKeysMonotonic FileName files}
+
+recipesToAPI :: RecipesReport -> RecipesAPI
+recipesToAPI told =
+    RecipesAPI
+        { rcaFiles = M.mapKeysMonotonic (\(FileName name) -> name) (rtFiles told)
+        , rcaMade = map processOf (M.toAscList (rtMade told))
+        , rcaRemoved = map processOf (M.toAscList (rtRemoved told))
+        , rcaReady = map variantOf (rtReady told)
+        , rcaBlocked = [BlockedAPI (blockingText reason) (map variantOf (NE.toList variants)) | (reason, variants) <- M.toAscList (rtBlocked told)]
+        , rcaUncounted = map uncountedOf (rtUncounted told)
+        , rcaLost = map supplierText (rtLost told)
+        , rcaElsewhere = [SupplierElsewhere (supplierText key) name | (key, DatabaseName name) <- M.toAscList (rtElsewhere told)]
+        , rcaSeveral = [SupplierInSeveral (supplierText key) [name | DatabaseName name <- NE.toList names] | (key, names) <- M.toAscList (rtSeveral told)]
+        , rcaChanged = map changedOf (rtChanged told)
+        , rcaWarnings = rtWarnings told
+        }
+  where
+    variantOf :: Variant -> VariantAPI
+    variantOf (Variant (RecipeName recipe) (RowKey key)) = VariantAPI recipe key
+
+    processOf :: (Variant, ProcessRef) -> MadeVariantAPI
+    processOf (Variant (RecipeName recipe) (RowKey key), ref) = MadeVariantAPI recipe key (processRefText ref)
+
+    uncountedOf :: Uncounted -> UncountedAPI
+    uncountedOf one =
+        let Variant (RecipeName recipe) (RowKey key) = ucVariant one
+            LineName line = ucLine one
+         in UncountedAPI{ucaRecipe = recipe, ucaVariant = key, ucaLine = line, ucaReason = notCountedText (ucWhy one), ucaAmount = ucAmount one, ucaUnit = ucUnit one}
+
+    changedOf :: Changed -> ChangedRowAPI
+    changedOf row =
+        ChangedRowAPI
+            { craSupplier = either (Just . supplierText) (const Nothing) (chKey row)
+            , craFlow = either (const Nothing) (\(FlowKey key) -> Just key) (chKey row)
+            , craBefore = chBefore row
+            , craAfter = chAfter row
+            , craDatabase = (\(DatabaseName name) -> name) <$> chDatabase row
+            }
 
 -- | The scenarios saved on a database.
 listScenariosHandler :: Text -> AppM [ScenarioAPI]

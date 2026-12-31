@@ -44,7 +44,9 @@ KNOWN_WIRE = 169
 claim of a supplier that was found and recorded, which ``ClaimKind.RECORDED``
 names, the ``recorded_in_several`` and ``supplier_lost`` reasons of a gap
 report, the ``lostSuppliers`` count of ``get_setup()``, and what ``relink()``
-says of the suppliers a process model recorded;
+says of the suppliers a process model recorded, and which recipe computes a
+process, which ``ActivityDetail.made_by`` reads, and the model itself, which
+``get_recipes()`` and ``write_recipes()`` read and write;
 revision 168 says of a
 process whether it was written in Volca or read from a file, which
 ``ActivityDetail.written_here`` reads;

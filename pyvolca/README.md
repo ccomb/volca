@@ -390,6 +390,27 @@ study.set_products(whole, factory.products, "wet mass")
 
 State the amounts for the whole factory, never divided: the engine shares them between the products. `whole` reads the factory as you wrote it, and `edit_exchanges(whole, ...)` corrects one of its lines once for every product. Ask a score of the process of a product, such as `sugar`.
 
+## Write a family of processes
+
+> *I have one inventory to write for thirty countries: how do I avoid thirty processes to keep alike?*
+
+Write it once as a recipe, with the figures of each country in a table, and send the files:
+
+```python
+from pathlib import Path
+
+study = c.use("cotton")      # a database of your own, loaded
+files = {path.name: path.read_text(encoding="utf-8") for path in Path("cotton-model").iterdir()}
+told = study.write_recipes(files)
+
+for one in told["made"]:
+    print(one["recipe"], one["variant"], one["processId"])
+for wait in told["blocked"]:
+    print("waits:", wait["reason"])
+```
+
+[Process models](https://www.volca.run/docs/guides/process-models/) follows an example from its first file to the move to another release of its background.
+
 ## Handle errors
 
 > *The activity doesn't exist, the engine is down, or the request is malformed: what do I catch?*
@@ -1583,6 +1604,21 @@ root) local_step_ratio. The quantities are for one unit of the root's
 reference product, the ``functional_unit`` of the result, whatever
 amount the root declares.
 
+##### `Client.get_recipes(*, db_name: str | None = None) -> dict`
+
+The process model of the database: the recipes and tables it makes
+a family of processes from::
+
+    model = client.get_recipes()
+    model["files"]    # {"bread.toml": "name = ...", "bakery.csv": "bakery,place\n..."}
+    model["blocked"]  # [{"reason": "bakery.csv, south: power is empty", "variants": [...]}]
+
+The other keys are those of `write_recipes`, for a write of
+these same files now, but ``made`` is empty: ``ready`` names what a
+write would make, by recipe and variant. A database without a model
+answers no file.
+Needs wire revision 169.
+
 ##### `Client.get_score_contributing_activities(process_id: str, collection: str, scoring_set: str, score: str, *, limit: int | None = None) -> ContributingActivities`
 
 Which upstream activities drive one score of a scoring set.
@@ -2572,6 +2608,29 @@ Client-level state with the original; only ``db`` is overridden.
 New fields added to `Client.__init__` propagate automatically
 (no manual mirror to keep in sync).
 
+##### `Client.write_recipes(files: Mapping[str, str | None], *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+
+Write files of the process model of the database, by name, and
+compute its processes again::
+
+    told = client.write_recipes({"bakery.csv": "bakery,place,power\nnorth,IN,900\n", "old.toml": None})
+    [one["processId"] for one in told["made"]]
+
+A file sent replaces the one of its name, ``None`` removes it, and a
+file not named stays. All or nothing: a refusal lists every fault, by
+file and row.
+
+A row that lacks a value is no failure: its process is not made, and
+``blocked`` says what is missing. The other keys: ``made`` and
+``removed`` (the processes this write added and took out),
+``uncounted`` (the lines that give nothing), ``lost``, ``elsewhere``
+and ``several`` (the suppliers no longer where they were found),
+``changed`` (the rows that name something else than before),
+``warnings``, and ``files``, with the identifiers the engine found.
+
+``note`` and ``source`` are those of `edit_exchanges`. Needs
+wire revision 169.
+
 ### `DatabaseStatus`
 
 Lifecycle state of a database in the engine.
@@ -2916,6 +2975,7 @@ licence keeps the amounts to itself).
 | `edition` | `Edition` | Edition() |
 | `quality_rating` | `dict[str, str]` | dict() |
 | `whole_process` | `WholeProcess \| None` | None |
+| `made_by` | `RecipeVariant \| None` | None |
 | `written_here` | `bool \| None` | None |
 
 #### Properties
@@ -5169,6 +5229,17 @@ A method a response scores: its ``id``, ``name`` and ``unit``.
 | `id` | `str` | _required_ |
 | `name` | `str` | _required_ |
 | `unit` | `str` | _required_ |
+
+### `RecipeVariant`
+
+One row of the table a recipe of a process model computes a process from:
+``recipe`` is the name of its file without ``.toml``, ``variant`` the cell
+of the row in the column called like its table.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `recipe` | `str` | _required_ |
+| `variant` | `str` | _required_ |
 
 ### `WholeProcess`
 

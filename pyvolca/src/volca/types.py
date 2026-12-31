@@ -2551,6 +2551,16 @@ class WholeProcess(FromJson):
 
 
 @dataclass
+class RecipeVariant(FromJson):
+    """One row of the table a recipe of a process model computes a process from:
+    ``recipe`` is the name of its file without ``.toml``, ``variant`` the cell
+    of the row in the column called like its table."""
+
+    recipe: str
+    variant: str
+
+
+@dataclass
 class ActivityDetail:
     """Typed wrapper around the JSON returned by GET /activity/{pid}.
 
@@ -2613,6 +2623,10 @@ class ActivityDetail:
     whole_process: WholeProcess | None = None
     """Set on a process of several products and on the process of each of them,
     ``None`` on any other and against an engine older than wire revision 167."""
+    made_by: RecipeVariant | None = None
+    """What the database's process model computes the process from: it is
+    corrected in the files of the model. ``None`` on a process written or read
+    from files, and against an engine older than wire revision 169."""
     written_here: bool | None = None
     """``True`` for a process written in Volca, ``False`` for one read from a file,
     which :meth:`Client.set_products` refuses; ``None`` against an engine older
@@ -2643,6 +2657,7 @@ class ActivityDetail:
             edition=Edition.from_json(pfa.get("edition")),
             quality_rating=dict(pfa.get("qualityRating") or {}),
             whole_process=WholeProcess.from_json(pfa["wholeProcess"]) if pfa.get("wholeProcess") else None,
+            made_by=RecipeVariant.from_json(pfa["madeBy"]) if pfa.get("madeBy") else None,
             written_here=pfa.get("writtenHere"),
         )
 

@@ -84,6 +84,8 @@ spec = do
                 , ["database", "create-activities", "x"]
                 , ["database", "replace-activity", "x"]
                 , ["database", "edit-exchanges", "x"]
+                , ["database", "recipes", "get", "x", "folder"]
+                , ["database", "recipes", "write", "x", "folder"]
                 , ["method"]
                 , ["method", "list"]
                 , ["method", "upload", "f"]
@@ -216,6 +218,14 @@ spec = do
         it "parses `database edit-exchanges DB --process-id PID --from FILE`" $ do
             cmd <- parseCmd ["database", "edit-exchanges", "mine", "--process-id", "a_b", "--from", "edits.json"]
             cmd `shouldBe` Database (DbEditExchanges (DbActivityArgs "mine" "a_b" "edits.json"))
+
+        it "parses `database recipes get NAME FOLDER`, which writes over nothing unless forced" $ do
+            parseCmd ["database", "recipes", "get", "mydb", "here"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") KeepDiffering)
+            parseCmd ["database", "recipes", "get", "mydb", "here", "--force"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") ReplaceDiffering)
+
+        it "parses `database recipes write NAME FOLDER [--note WHY]`" $ do
+            parseCmd ["database", "recipes", "write", "mydb", "here"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") Nothing)
+            parseCmd ["database", "recipes", "write", "mydb", "here", "--note", "survey 2026"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (Just "survey 2026"))
 
         it "parses `database upload FILE --name NAME`" $ do
             cmd <- parseCmd ["database", "upload", "db.7z", "--name", "My DB"]

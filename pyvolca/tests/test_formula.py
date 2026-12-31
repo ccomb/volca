@@ -1,8 +1,9 @@
 """The formula language and the formula check, as pyvolca asks for them."""
 
 import pytest
+import requests
 
-from volca import ParameterValue, Scenario, SetParameter, Uncertainty, VolcaError
+from volca import Client, ParameterValue, Scenario, SetParameter, Uncertainty, VolcaError
 
 
 def test_formula_language_dispatch(mocked_client, make_response):
@@ -103,6 +104,60 @@ def test_edit_flows_needs_revision_145(mocked_client):
     client._server_wire = 144
     with pytest.raises(VolcaError, match="wire revision >= 145"):
         client.edit_flows({"f1": "7446-09-5"})
+    session.post.assert_not_called()
+
+
+def test_write_recipes_sends_texts_and_what_to_remove(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 169
+    session.post.return_value = make_response({"made": [], "files": {"plant.csv": "plant\nnorth\n"}})
+    answer = client.write_recipes({"plant.csv": "plant\nnorth\n", "old.toml": None}, note="survey 2026")
+    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/recipes"
+    assert session.post.call_args[1]["json"] == {"files": {"plant.csv": "plant\nnorth\n", "old.toml": None}, "note": "survey 2026"}
+    assert answer["files"] == {"plant.csv": "plant\nnorth\n"}
+
+
+def answered(status: int, text: str) -> requests.Response:
+    """What the engine answered to a write, as ``requests`` gives it."""
+    response = requests.Response()
+    response.status_code = status
+    response._content = text.encode()
+    response.encoding = "utf-8"
+    response.request = requests.Request("POST", "http://test.local/api/v1/db/testdb/recipes").prepare()
+    return response
+
+
+def test_a_refusal_names_every_fault():
+    faults = "; ".join(f"farm.toml, line {n}: no column and no computed value is named quantty" for n in range(20))
+    with pytest.raises(VolcaError) as refused:
+        Client._json(answered(400, faults))
+    assert str(refused.value).endswith(faults)
+
+
+def test_an_error_page_is_cut_short():
+    with pytest.raises(VolcaError) as refused:
+        Client._json(answered(502, "<html>" + "x" * 5000))
+    assert len(str(refused.value)) < 400
+
+
+def test_get_recipes_dispatch(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 169
+    session.get.return_value = make_response({"files": {}, "made": []})
+    assert client.get_recipes(db_name="other") == {"files": {}, "made": []}
+    assert session.get.call_args[0][0] == "http://test.local/api/v1/db/other/recipes"
+
+
+def test_recipes_need_revision_169(mocked_client):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 168
+    with pytest.raises(VolcaError, match="wire revision >= 169"):
+        client.write_recipes({"plant.csv": "plant\nnorth\n"})
+    with pytest.raises(VolcaError, match="wire revision >= 169"):
+        client.get_recipes()
     session.post.assert_not_called()
 
 
