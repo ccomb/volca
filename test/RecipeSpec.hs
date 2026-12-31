@@ -5,10 +5,10 @@ module RecipeSpec (spec) where
 
 import qualified Data.ByteString as BS
 import Data.Either (fromLeft)
+import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
-import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -254,10 +254,10 @@ spec = describe "Recipe" $ do
                            ]
             [crSources cell | one <- origins, cell <- gvCells one, crColumn cell == "n_content"] `shouldBe` [["Analysis"]]
 
-        it "goes through what the recipe computes, down to the cells" $ do
+        it "goes through what the recipe computes, down to the cells, each one once" $ do
             origins <- originsFrom ginningIn chainFiles
-            [S.fromList [column | CellRead{crColumn = ColumnName column} <- gvCells one] | one <- origins, vlName one == "lorry"]
-                `shouldBe` [S.fromList ["lorry", "haul_ginning", "fibre", "seed", "price_fibre", "price_seed"]]
+            [sort [column | CellRead{crColumn = ColumnName column} <- gvCells one] | one <- origins, vlName one == "lorry"]
+                `shouldBe` [["fibre", "haul_ginning", "lorry", "price_fibre", "price_seed", "seed"]]
 
         it "is two answers for two lines that are one in the process, whose amounts add up to it" $ do
             origins <- originsFrom farmIn (compost [("2", "kg"), ("0.001", "t")])
