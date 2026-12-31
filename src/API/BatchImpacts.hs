@@ -20,12 +20,13 @@ module API.BatchImpacts (
     runReducedModel,
     runMonteCarlo,
     runScoreDifference,
+    runRecipeTrial,
     translateError,
     LoadedNames (..),
 ) where
 
-import API.Routes (PanelAsk, activityLCIABatchH, batchImpactsH, collectionNotLoadedPrefix, computedQualityReportH, databaseNotLoadedPrefix, monteCarloH, postReducedModel)
-import API.Types (BatchImpactsRequest (..), BatchImpactsResponse, ComputedQualityReportAPI, LCIABatchResult, ParameterName, ParameterValue, ReducedModel, ReducedModelRequest (..))
+import API.Routes (PanelAsk, activityLCIABatchH, batchImpactsH, collectionNotLoadedPrefix, computedQualityReportH, databaseNotLoadedPrefix, monteCarloH, postReducedModel, tryRecipesH)
+import API.Types (BatchImpactsRequest (..), BatchImpactsResponse, ComputedQualityReportAPI, LCIABatchResult, ParameterName, ParameterValue, RecipesTrialAPI, RecipesTryRequest, ReducedModel, ReducedModelRequest (..))
 import API.Types.MonteCarlo (MonteCarloRequest, MonteCarloResponse)
 import API.Types.ScoreDifference (ScoreDifference)
 import App.Env (AppEnv (..), AppM, runApp)
@@ -164,6 +165,10 @@ applied to the request's parameters, run as the other wrappers run theirs.
 -}
 runScoreDifference :: DatabaseManager -> Maybe HostingConfig -> AppM ScoreDifference -> IO (Either BatchError ScoreDifference)
 runScoreDifference = runBare
+
+-- | What a write of files of a process model would change, as the REST route answers it.
+runRecipeTrial :: DatabaseManager -> Maybe HostingConfig -> Text -> RecipesTryRequest -> IO (Either BatchError RecipesTrialAPI)
+runRecipeTrial dbm hosting dbName = runBare dbm hosting . tryRecipesH dbName
 
 {- | Run one handler outside the Servant stack: the bare environment every
 wrapper shares, then 'ServerError' translated back to a 'BatchError'.

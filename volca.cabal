@@ -166,6 +166,7 @@ library
                      , API.MCP.CategoryName
                      , API.MCP.Columnar
                      , API.OpenApi
+                     , API.RecipeTrial
                      , API.Resources
                      , API.Licenses
                      , CLI.Types

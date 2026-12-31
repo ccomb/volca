@@ -22,11 +22,14 @@ module API.MCP.Brief (
 
     -- * Impact categories
     briefCategories,
+
+    -- * A change of a process model, tried
+    briefTrial,
 ) where
 
 import API.MCP.CategoryName (categoryKeys)
 import API.MCP.Enrich (overArray, overItems, overObject)
-import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..))
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..), RecipesTrialAPI (..), TrialMethodAPI (..), TriedProcessAPI (..), TriedScoreAPI (..), TriedStateAPI (..))
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key (fromText)
 import qualified Data.Aeson.Key as Key
@@ -35,7 +38,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (toList)
 import Data.Indexing (groupInOrder)
-import Data.List (sortOn)
+import Data.List (find, sortOn, (\\))
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
 import Data.Maybe (fromMaybe)
@@ -125,7 +128,7 @@ briefActivity :: Comments -> ActivityInfo -> Value
 briefActivity comments info =
     object $
         [ "activity" .= withoutEmpties (overObject (onlySharedBlock . without ["exchanges", "nativeType", "synonyms", "qualityRating"]) (toJSON activity))
-        , "exchanges" .= [object ["group" .= groupKey group, "lines" .= map line rows] | (group, rows) <- grouped listed]
+        , "exchanges" .= [object ["group" .= groupKey group, "lines" .= map (briefLine comments) rows] | (group, rows) <- grouped listed]
         ]
             ++ ["countsNotListed" .= object [fromText (groupKey group) .= length rows | (group, rows) <- grouped left] | not (null left)]
   where
@@ -144,20 +147,20 @@ briefActivity comments info =
         _ : _ : _ -> KM.mapWithKey (\k -> if Key.toText k == "allProducts" then overArray briefProcess else id)
         _ -> without ["allProducts"]
 
-    line :: ExchangeWithUnit -> Value
-    line row =
-        withoutEmpties . object $
-            [ "position" .= ewuPosition row
-            , "flow" .= ewuFlowName row
-            , "amount" .= exchangeAmount (ewuExchange row)
-            , "unit" .= ewuUnitName row
-            , "compartment" .= ewuCompartment row
-            , "supplierId" .= ewuTargetProcessId row
-            , "location" .= ewuTargetLocation row
-            , "wasteRole" .= ewuWasteRole row
-            ]
-                ++ ["supplier" .= supplier | Just supplier <- [ewuTargetActivityName row], not (saidByFlow row supplier)]
-                ++ ["comment" .= ewuExComment row | comments == WithComments]
+briefLine :: Comments -> ExchangeWithUnit -> Value
+briefLine comments row =
+    withoutEmpties . object $
+        [ "position" .= ewuPosition row
+        , "flow" .= ewuFlowName row
+        , "amount" .= exchangeAmount (ewuExchange row)
+        , "unit" .= ewuUnitName row
+        , "compartment" .= ewuCompartment row
+        , "supplierId" .= ewuTargetProcessId row
+        , "location" .= ewuTargetLocation row
+        , "wasteRole" .= ewuWasteRole row
+        ]
+            ++ ["supplier" .= supplier | Just supplier <- [ewuTargetActivityName row], not (saidByFlow row supplier)]
+            ++ ["comment" .= ewuExComment row | comments == WithComments]
 
 {- | Whether the flow's name already holds the supplier's, its location aside: a
 product is often named after the process that makes it.
@@ -194,6 +197,50 @@ briefPanel = withoutEmpties . overObject (KM.mapWithKey detailed . without ["sco
         | Key.toText key == "topContributors" = overArray (overObject (without ["flowId", "matchKind", "cfValue", "absoluteSharePct", "cumulativeSharePct"]))
         | Key.toText key == "probableMisses" = overObject (KM.filterWithKey (\k v -> Key.toText k /= "more" || v /= toJSON (0 :: Int)))
         | otherwise = id
+
+{- | A trial of a process model: for each process its scores by category, before
+beside after, and of its lines those that differ, without their position, which
+moves when a line comes in above. A process that appears or leaves has all its
+lines on one side: they are counted.
+-}
+briefTrial :: RecipesTrialAPI -> Value
+briefTrial trial =
+    object
+        [ "write" .= withoutEmpties (overObject (without ["files"]) (toJSON (rtaWrite trial)))
+        , "refusals" .= rtaRefusals trial
+        , "units" .= M.fromList [(tmaName method, tmaUnit method) | method <- rtaMethods trial]
+        , "processes" .= map process (rtaProcesses trial)
+        , "unchanged" .= rtaUnchanged trial
+        , "buyers" .= rtaBuyers trial
+        ]
+  where
+    process :: TriedProcessAPI -> Value
+    process one =
+        withoutEmpties $
+            overObject (<> KM.fromList (("scores" .= scoresOf one) : linesOf (tpaBefore one) (tpaAfter one))) $
+                overObject (without ["before", "after"]) (toJSON one)
+
+    scoresOf :: TriedProcessAPI -> Value
+    scoresOf one = object [fromText (tmaName method) .= object (moment "before" method (tpaBefore one) <> moment "after" method (tpaAfter one)) | method <- rtaMethods trial]
+
+    moment :: Key.Key -> TrialMethodAPI -> Maybe TriedStateAPI -> [(Key.Key, Value)]
+    moment key method = maybe [] $ \state -> case (tsaNotScored state, find ((== tmaId method) . toaMethodId) (tsaScores state)) of
+        (Just why, _) -> [notScored key .= why]
+        (Nothing, Just score) -> [key .= value | Just value <- [toaScore score]] <> [notScored key .= why | Just why <- [toaNotScored score]]
+        (Nothing, Nothing) -> []
+
+    notScored :: Key.Key -> Key.Key
+    notScored key = key <> "NotScored"
+
+    linesOf :: Maybe TriedStateAPI -> Maybe TriedStateAPI -> [(Key.Key, Value)]
+    linesOf before after = case (map line . tsaExchanges <$> before, map line . tsaExchanges <$> after) of
+        (Just was, Just is) -> ["lines" .= object ["before" .= (was \\ is), "after" .= (is \\ was)]]
+        (Just was, Nothing) -> ["linesNotListed" .= length was]
+        (Nothing, Just is) -> ["linesNotListed" .= length is]
+        (Nothing, Nothing) -> []
+
+    line :: ExchangeWithUnit -> Value
+    line = overObject (without ["position"]) . briefLine WithoutComments
 
 {- | The impact categories by collection, each with the names that ask for it: a
 tool takes either in place of the identifier.

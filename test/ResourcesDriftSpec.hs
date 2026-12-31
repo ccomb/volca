@@ -80,6 +80,10 @@ test names rather than one nobody counts.
 knownDivergences :: [Divergence]
 knownDivergences =
     [ ("get_recipes", "database")
+    , ("try_recipes", "collection")
+    , ("try_recipes", "database")
+    , ("try_recipes", "files")
+    , ("try_recipes", "verbose")
     , ("write_recipes", "database")
     , ("write_recipes", "files")
     , ("write_recipes", "note")

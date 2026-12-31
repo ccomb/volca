@@ -8,7 +8,7 @@ alone. Product D emits 2 kg of fossil carbon dioxide, which the method weighs
 at 27: the score of 54 stays readable under both, its contributors under the
 second only, its exchange amounts under neither.
 -}
-module LicenceEnforcementSpec (spec) where
+module LicenceEnforcementSpec (detailKept, spec) where
 
 import Data.Aeson (Object, Value (..), toJSON)
 import Data.Aeson.Key (Key)
@@ -24,8 +24,8 @@ import Test.Hspec
 
 import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
-import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, postFormulaCheck)
-import API.Types (FormulaCheckRequest (..), RecipesWriteRequest (..))
+import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, postFormulaCheck, tryRecipesH)
+import API.Types (FormulaCheckRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Database.Manager (DatabaseManager, addDatabase)
@@ -196,6 +196,7 @@ spec = do
             manager <- managerUnder inventoryKept
             statusOf manager (readRecipesHandler "sample") `shouldReturn` Just 403
             statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing)) `shouldReturn` Just 403
+            statusOf manager (tryRecipesH "sample" (RecipesTryRequest M.empty collectionName)) `shouldReturn` Just 403
 
         it "refuses a comparison whose other database keeps its inventory" $ do
             manager <- managerUnder LicenceUnstated

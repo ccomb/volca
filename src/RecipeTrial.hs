@@ -34,6 +34,7 @@ import Data.Bifunctor (first)
 import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
+import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
@@ -48,7 +49,7 @@ import GHC.Generics (Generic)
 import API.Types.Activity (ActivityForAPI (..), ExchangeWithUnit)
 import Config (DatabaseConfig (..))
 import Database.Block (Row, rowText)
-import Database.Cutoffs (chainRefusalSentence, checkedSolution)
+import Database.Cutoffs (CheckedSolution, chainRefusalSentence, checkedSolution)
 import Database.Edit (WriteRefusal (..), reachable, refusalMessage, stillRequired, writeContext)
 import Database.Journal (JournalOp (..), applyOp)
 import Database.Manager
@@ -160,7 +161,7 @@ tryModel manager asked = runExceptT $ do
         Trial
             { tlReport = trReport tried
             , tlRefusals = trRefusals tried <> either (pure . refusalMessage) (const []) required
-            , tlProcesses = mapMaybe process (S.toAscList moved)
+            , tlProcesses = sortOn tpVariant (mapMaybe process (S.toAscList moved))
             , tlUnchanged = S.size (M.keysSet made `S.difference` moved)
             , tlBuyers = [Buyer{byProcess = row, byBuysFrom = ref} | (ref, rows) <- M.toAscList (boughtByHand (ldDatabase loaded) moved), row <- distinct (toList rows)]
             }
@@ -267,6 +268,7 @@ computedIn manager asked moved =
                     -- Unforced, a score would keep the whole solution it is read from.
                     kept <- evaluate (force scores)
                     pure (ref, Computed{cpLines = pfaExchanges (convertActivityForAPI db pid act), cpScores = kept})
+                scoreOf :: Database -> CheckedSolution -> Method -> IO TriedScore
                 scoreOf db' solution method = do
                     tables <- mapMethodToTablesCached manager name (taCollection asked) db' method
                     score <- scoreSolution manager (taCollection asked) method tables solution

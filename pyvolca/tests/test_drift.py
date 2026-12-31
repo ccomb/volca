@@ -62,6 +62,7 @@ WRAPPER_OPERATIONS = [
     "edit_database_parameters",
     "edit_flows",
     "get_recipes",
+    "try_recipes",
     "write_recipes",
     "list_scenarios",
     "save_scenario",

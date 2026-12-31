@@ -223,6 +223,9 @@ spec = do
             parseCmd ["database", "recipes", "get", "mydb", "here"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") KeepDiffering)
             parseCmd ["database", "recipes", "get", "mydb", "here", "--force"] `shouldReturn` Database (DbRecipesGet (DbFolder "mydb" "here") ReplaceDiffering)
 
+        it "parses `database recipes try NAME FOLDER --method COLLECTION`" $
+            parseCmd ["database", "recipes", "try", "mydb", "here", "--method", "EF 3.1"] `shouldReturn` Database (DbRecipesTry (DbFolder "mydb" "here") "EF 3.1")
+
         it "parses `database recipes write NAME FOLDER [--note WHY]`" $ do
             parseCmd ["database", "recipes", "write", "mydb", "here"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") Nothing)
             parseCmd ["database", "recipes", "write", "mydb", "here", "--note", "survey 2026"] `shouldReturn` Database (DbRecipesWrite (DbFolder "mydb" "here") (Just "survey 2026"))

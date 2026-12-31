@@ -13,7 +13,7 @@ seconds of every core, anybody could ask it there, and nobody can write there.
 The middleware guarding @/api/v1/shutdown@ and @/api/v1/idle-timeout@ lives in
 the executable, so it is covered end-to-end in "ServerSpec" instead.
 -}
-module ReadOnlySpec (isToolError, spec, toolText) where
+module ReadOnlySpec (hosting, isToolError, spec, toolText) where
 
 import Data.Aeson (Value (..))
 import qualified Data.Aeson.KeyMap as KM
@@ -344,6 +344,7 @@ spec = do
             names (ReadOnly True) `shouldNotContain` ["write_recipes"]
             names (ReadOnly True) `shouldContain` ["list_databases"]
             names (ReadOnly True) `shouldContain` ["get_recipes"]
+            names (ReadOnly True) `shouldContain` ["try_recipes"]
             names (ReadOnly False) `shouldContain` ["load_database"]
             names (ReadOnly False) `shouldContain` ["write_recipes"]
 

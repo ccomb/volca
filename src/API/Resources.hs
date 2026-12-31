@@ -166,6 +166,7 @@ data Resource
     | EditDatabaseParameters
     | EditFlows
     | GetRecipes
+    | TryRecipes
     | WriteRecipes
     | ListScenarios
     | SaveScenario
@@ -290,6 +291,7 @@ resourceMutates r = case r of
     EditDatabaseParameters -> True
     EditFlows -> True
     GetRecipes -> False
+    TryRecipes -> False
     WriteRecipes -> True
     ListScenarios -> False
     SaveScenario -> True
@@ -391,6 +393,7 @@ resourceNeeds r = case r of
     EditFlows -> Nothing
     -- The write answers the files back, amounts and all.
     GetRecipes -> Just ReadInventory
+    TryRecipes -> Just ReadInventory
     WriteRecipes -> Just ReadInventory
     -- Values a caller chose, never the database's.
     ListScenarios -> Nothing
@@ -475,6 +478,7 @@ resourceUsage r = case r of
     EditDatabaseParameters -> Nothing
     EditFlows -> Nothing
     GetRecipes -> Nothing
+    TryRecipes -> Nothing
     WriteRecipes -> Nothing
     ListScenarios -> Nothing
     SaveScenario -> Nothing
@@ -577,6 +581,7 @@ apiPath r = case r of
     EditDatabaseParameters -> Just (POST, ["db", "{dbName}", "parameters"])
     EditFlows -> Just (POST, ["db", "{dbName}", "flows"])
     GetRecipes -> Just (GET, ["db", "{dbName}", "recipes"])
+    TryRecipes -> Just (POST, ["db", "{dbName}", "recipes", "try"])
     WriteRecipes -> Just (POST, ["db", "{dbName}", "recipes"])
     ListScenarios -> Just (GET, ["db", "{dbName}", "scenarios"])
     SaveScenario -> Just (PUT, ["db", "{dbName}", "scenarios", "{name}"])
@@ -669,6 +674,7 @@ mcpName r = case r of
     EditDatabaseParameters -> "edit_database_parameters"
     EditFlows -> "edit_flows"
     GetRecipes -> "get_recipes"
+    TryRecipes -> "try_recipes"
     WriteRecipes -> "write_recipes"
     ListScenarios -> "list_scenarios"
     SaveScenario -> "save_scenario"
@@ -1422,6 +1428,16 @@ description r = case r of
         \not made, by reason), uncounted (lines that give nothing, and why), lost, \
         \elsewhere and several (suppliers no longer where they were found), \
         \warnings. A database without a model answers no file."
+    TryRecipes ->
+        "What a change of a process model would do, scored without writing it: send \
+        \the files that write_recipes would take. Answer: processes, those that \
+        \would appear, leave, change or stop (reasons says why no number is left), \
+        \and those that buy from them, each with its scores before and after by \
+        \impact category, per unit of its product, and the lines that differ; \
+        \units; refusals, what would refuse the write; heldBack, the checks that \
+        \would keep one process from being made; unchanged, how many do not move; \
+        \buyers, the processes written by hand that buy from one of these; write, \
+        \what the write would answer. Nothing is kept: write_recipes writes it."
     WriteRecipes ->
         T.concat
             [ "LCA / ACV: make a family of processes from a table: one recipe, one \
@@ -2239,6 +2255,12 @@ params r = case r of
         , pSource
         ]
     GetRecipes -> [pDatabase]
+    TryRecipes ->
+        [ pDatabase
+        , Param "files" "object" Required "The files as write_recipes would take them: each name with its whole text, null for a file to remove, a file not named as it is."
+        , Param "collection" "string" Required "The method collection to score with (list_methods names them)."
+        , pVerbose "the scores by impact category, and only the lines that differ. The whole record has every line of each process before and after, and for each score what its chain adds without its sign."
+        ]
     WriteRecipes ->
         [ pDatabase
         , Param "files" "object" Required "The files to write, each name with its whole text: recipes (.toml) and tables (.csv). null removes the file of that name, a file not named stays as it is, and {} makes the processes nothing blocks any more."
