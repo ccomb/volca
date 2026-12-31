@@ -3,6 +3,7 @@
 -- | What the files of a process model say, and what is refused in them.
 module RecipeFileSpec (spec) where
 
+import Control.Exception (evaluate)
 import Control.Monad (unless)
 import Data.Either (isLeft)
 import Data.Foldable (for_)
@@ -12,6 +13,7 @@ import qualified Data.Map.Strict as M
 import Data.Store (PeekException, decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
+import System.Timeout (timeout)
 import Test.Hspec
 
 import Database.RecipeFile
@@ -169,6 +171,9 @@ recipes = describe "RecipeFile recipes" $ do
         for_ refusedExceptions $ \(files, why) ->
             it ("is refused: " <> T.unpack why) $ faults files `shouldBe` [why]
 
+    it "reads at once computed values that each name the next one twice, under a check with an accepted value" $
+        timeout 5000000 (evaluate (length (faults doubling))) `shouldReturn` Just 1
+
     it "begins the refusal of a text that is not TOML with its file" $
         faults (M.insert "farm.toml" "name = \n" chainFiles) `shouldSatisfy` any ("farm.toml: " `T.isPrefixOf`)
   where
@@ -230,6 +235,15 @@ recipes = describe "RecipeFile recipes" $ do
         , (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "line = \"lpg\"", "accept = 340"] mass, "ginning.toml, exception IN organic, lpg: names both a line and a check")
         , (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 340"] (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 341"] mass), "ginning.toml: two exceptions are made for IN organic to the check mass")
         ]
+
+    -- Followed at each mention, the last of these values would be read some 10^12 times.
+    doubling :: M.Map FileName Text
+    doubling =
+        computing (T.unlines (["bale = \"b1 + b1\""] <> ["b" <> number n <> " = \"b" <> number (n + 1) <> " + b" <> number (n + 1) <> "\"" | n <- [1 .. 39]] <> ["b40 = 1000"])) $
+            changed "ginning.toml" "left = \"fibre\"" "left = \"bale\"" (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 1000"] mass)
+
+    number :: Int -> Text
+    number = T.pack . show
 
     computing :: Text -> M.Map FileName Text -> M.Map FileName Text
     computing value = changed "ginning.toml" "[computed]" ("[computed]\n" <> value)

@@ -105,7 +105,7 @@ import Data.Aeson (FromJSON (..), FromJSONKey, ToJSON (..), ToJSONKey)
 import Data.Bifunctor (first)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Foldable (fold)
+import Data.Foldable (fold, toList)
 import Data.Functor.Contravariant (contramap)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (find, mapAccumL, sort, sortOn)
@@ -886,12 +886,22 @@ exceptionOf recipe part =
     refuse :: Text -> Checked a
     refuse = failure . ptSays part
 
--- | Whether a formula reads a table, through the values its recipe computes too. One that goes round in circles is refused elsewhere.
+-- | Whether a formula reads a table, through the values its recipe computes too, each followed once however often it is named.
 readsColumn :: Map Text (FormulaOf RecipeLeaf) -> FormulaOf RecipeLeaf -> Bool
-readsColumn computed = any $ \case
-    Cell (OwnColumn name) -> maybe True (readsColumn (M.delete name computed)) (M.lookup name computed)
-    Cell (TableColumn _ _) -> True
-    Total _ _ -> True
+readsColumn computed formula = follow S.empty [formula]
+  where
+    follow :: Set Text -> [FormulaOf RecipeLeaf] -> Bool
+    follow _ [] = False
+    follow met (one : others) = any readsTable one || follow (met <> named) (mapMaybe (`M.lookup` computed) (S.toList named) <> others)
+      where
+        named :: Set Text
+        named = S.fromList [name | Cell (OwnColumn name) <- toList one] `S.difference` met
+
+    readsTable :: RecipeLeaf -> Bool
+    readsTable = \case
+        Cell (OwnColumn name) -> name `M.notMember` computed
+        Cell (TableColumn _ _) -> True
+        Total _ _ -> True
 
 -- | A line once what an exception says of it stands in place of what the recipe says.
 replaced :: RecipeLine -> Part -> Checked RecipeLine
