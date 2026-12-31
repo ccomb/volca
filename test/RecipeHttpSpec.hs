@@ -171,7 +171,7 @@ spec = describe "a process model over HTTP" $ do
                 _ <- posting manager (files sentFiles)
                 atomically (modifyTVar' (dmAvailableDbs manager) (M.adjust (\held -> held{dcLicence = detailKept}) "background"))
                 (status, answer) <- trying manager (tried better)
-                farms <- pure (take 1 (maybe [] processesOf (decode answer)))
+                let farms = take 1 (maybe [] processesOf (decode answer))
                 status `shouldBe` 200
                 [("after", score) | farm <- farms, Just score <- [scoreAt "after" farm]] `shouldBeNear` [("after" :: Text, ofFarm 2550)]
 

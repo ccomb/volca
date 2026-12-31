@@ -13,6 +13,7 @@ import qualified Data.ByteString as BS
 import Data.JournalFile (noOrigin)
 import Data.List (sort, sortOn)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.VisibleFiles (listDirectoryRecursive)
@@ -98,6 +99,18 @@ spec = describe "a change of a process model, tried" $ do
                            ]
             [() | TriedProcess{tpFate = Appears computed} <- tlProcesses trial, Right _ <- [scoreIn computed]] `shouldBe` [(), (), ()]
 
+    it "scores a process that a filled cell lets the model make" $
+        sameAsWritten counted (changed "chain.csv" "180,0,30" "180,,30" sentFiles) sentFiles
+            `shouldReturn` [("ginning for IN organic", "appears")]
+
+    it "scores every variant that one cell touches" $ do
+        fates <- sameAsWritten counted (ovens 100) (changed "gas.csv" "0.5" "0.25" (ovens 100))
+        (length fates, S.fromList (map snd fates)) `shouldBe` (100, S.singleton "changes")
+
+    it "scores two variants that buy from each other" $
+        sameAsWritten counted mills (changed "mill.csv" "south,north,0.1,2" "south,north,0.1,3" mills)
+            `shouldReturn` [("mill for north", "changes"), ("mill for south", "changes")]
+
     it "names the processes written by hand that buy from one that changes" $
         withCreated apart $ \manager _ -> do
             writeModel manager
@@ -136,6 +149,28 @@ spec = describe "a change of a process model, tried" $ do
         M.adjust (<> T.unlines ["", "[[emissions]]", "line   = \"methane\"", "flow   = \"common.methane\"", "amount = \"1 / yield\"", "unit   = \"kg\""]) "farm.toml" $
             M.adjust (<> "methane,Methane,air,,kg,,,burnt in the field\n") "flows.csv" $
                 changed "common.csv" "lorry,lpg_heat,n2o\nlorry,lpg_heat,n2o" "lorry,lpg_heat,n2o,methane\nlorry,lpg_heat,n2o,methane" sentFiles
+
+    -- As many ovens as asked, that all read one cell.
+    ovens :: Int -> M.Map FileName Text
+    ovens count =
+        M.fromList
+            [ ("oven.csv", T.unlines ("oven,size" : [T.pack (show one) <> "," <> T.pack (show one) | one <- [1 .. count]]))
+            , ("gas.csv", "per_size,n2o\n0.5,n2o\n")
+            , ("flows.csv", n2oFlow)
+            , ("oven.toml", T.unlines ["name     = \"Baking\"", "variants = \"oven\"", "process  = \"baking, oven {oven}\"", "place    = \"IN\"", "product  = { name = \"bread\", amount = 1, unit = \"kg\" }", "", "[[emissions]]", "line   = \"n2o\"", "flow   = \"gas.n2o\"", "amount = \"size * gas.per_size\"", "unit   = \"kg\""])
+            ]
+
+    -- Two mills, each grinding with a part of what the other makes.
+    mills :: M.Map FileName Text
+    mills =
+        M.fromList
+            [ ("mill.csv", "mill,other,share,burnt,n2o\nnorth,south,0.2,1,n2o\nsouth,north,0.1,2,n2o\n")
+            , ("flows.csv", n2oFlow)
+            , ("mill.toml", T.unlines ["name     = \"Milling\"", "variants = \"mill\"", "process  = \"milling, {mill}\"", "place    = \"IN\"", "product  = { name = \"flour\", amount = 1, unit = \"kg\" }", "", "[[inputs]]", "line   = \"flour\"", "recipe = \"mill\"", "variant = \"other\"", "amount = \"share\"", "unit   = \"kg\"", "", "[[emissions]]", "line   = \"n2o\"", "flow   = \"n2o\"", "amount = \"burnt\"", "unit   = \"kg\""])
+            ]
+
+    n2oFlow :: Text
+    n2oFlow = "flows,name,compartment,subcompartment,unit,cas,id,new\nn2o,Dinitrogen monoxide,air,,kg,,,\n"
 
     adding :: Text -> Text -> M.Map FileName Text
     adding chain place =
