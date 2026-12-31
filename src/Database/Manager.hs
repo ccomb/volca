@@ -4528,7 +4528,11 @@ linkedAgain manager dbName loaded = do
     indexes <- readTVarIO (dmIndexedDbs manager)
     Control.Exception.evaluate . relinkPlan =<< relinkInputs manager dbName loaded [idb | name <- dbDependsOn (ldDatabase loaded), name /= dbName, Just idb <- [M.lookup name indexes]]
 
--- | A relink against these indexes, within settled dependencies that the cache on disk already records.
+{- | A relink against these indexes, within settled dependencies that the cache
+on disk already records. The indexes are taken by name: of two databases that
+hold the same supplier the first one answers, and an edit must not choose
+otherwise than a load.
+-}
 relinkInputs :: DatabaseManager -> Text -> LoadedDatabase -> [IndexedDatabase] -> IO RelinkInputs
 relinkInputs manager dbName loaded indexes = do
     synonymDB <- getMergedSynonymDB manager
@@ -4539,7 +4543,7 @@ relinkInputs manager dbName loaded indexes = do
             , riDatabase = ldDatabase loaded
             , riContext =
                 (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (ldConfig loaded)))
-                    { lcIndexedDatabases = indexes
+                    { lcIndexedDatabases = sortOn idbName indexes
                     , lcSupplierAliases = mappingAliases (ldSupplierMapping loaded)
                     }
             , riPersistedDeps = Nothing

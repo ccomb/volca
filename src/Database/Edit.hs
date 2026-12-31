@@ -1966,7 +1966,7 @@ The order is what makes an acknowledged edit durable:
      the author can act on comes from;
   3. append it to the database's journal, the commit point: it is the last
      step that can fail while nothing has been claimed yet;
-  4. install the result - fresh solver, registry swap, relink;
+  4. install the result - fresh solver, relink, registry swap;
   5. save the matrix cache, then stamp it with the journal it now holds.
 
 A crash before step 3 leaves nothing behind. A crash after it leaves an edit
