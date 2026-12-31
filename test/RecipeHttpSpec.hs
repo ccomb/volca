@@ -8,7 +8,7 @@ module RecipeHttpSpec (spec) where
 
 import Control.Concurrent.QSem (newQSem)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Data.Aeson (FromJSON, Value (..), decode, object, parseJSON, toJSON, (.=))
+import Data.Aeson (FromJSON, Value (..), decode, object, parseJSON, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString.Lazy as BL
@@ -39,6 +39,7 @@ import RecipeFixture
 import RecipeFromSpec (boiler, boilerRef, input)
 import RecipeScoresSpec (apart, counted, warming)
 import RecipeTransferSpec (handWritten)
+import Skill.Builtin (familyExample)
 import Types (ProcessRef, processRefText)
 import Usage (anonymous)
 
@@ -368,6 +369,12 @@ spec = describe "a process model over HTTP" $ do
                 (KM.lookup "blocked" told, fmap variantIn <$> (KM.lookup "made" told >>= parseMaybe parseJSON)) `shouldBe` (Just (toJSON ([] :: [Value])), Just [Just ("bread", "north"), Just ("bread", "south")])
                 mapM_ ((R.description R.WriteRecipes `shouldSatisfy`) . T.isInfixOf . snd) R.exampleModel
                 mapM_ ((R.description R.WriteRecipes `shouldSatisfy`) . T.isInfixOf . reservedHeader) ["suppliers", "flows"]
+
+        it "makes the example of the skill that reads a document, but for the plant whose heat is not said" $
+            withEmptyModel $ \manager -> do
+                told <- calling manager Nothing "write_recipes" ["files" .= M.fromList familyExample]
+                (fmap variantIn <$> (KM.lookup "made" told >>= parseMaybe parseJSON)) `shouldBe` Just [Just ("brick", "north"), Just ("brick", "south")]
+                (KM.lookup "blocked" told >>= parseMaybe parseJSON >>= traverse (parseMaybe (.: "reason"))) `shouldBe` Just ["plant.csv, east: heat is empty" :: Text]
 
         it "gives the address of the pages of what it made, and leaves out the files it was just sent" $
             withEmptyModel $ \manager -> do
