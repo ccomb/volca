@@ -13,6 +13,7 @@ module UsageSpec (spec, callMcp, counting) where
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Monad (void)
 import Data.Aeson (Value (..), encode, object, toJSON, (.=))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
@@ -22,13 +23,14 @@ import Data.Text (Text)
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock (UTCTime (..))
+import Data.UUID (UUID)
 import Network.Wai (defaultRequest, requestHeaders, requestMethod, setRequestBodyChunks)
 import Network.Wai.Internal (ResponseReceived (..))
 import Servant (errHTTPCode, runHandler)
 import Test.Hspec
 
 import API.DatabaseHandlers (recipesFromHandler)
-import API.MCP (Era (..), mcpApp, modernVersion)
+import API.MCP (Era (..), mcpApp, modernVersion, toolUses)
 import qualified API.Resources as R
 import API.Routes (getActivityComparison, getActivityInventory)
 import API.Types (RecipesFromRequest (..))
@@ -36,8 +38,9 @@ import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Data.JournalFile (Author (..))
 import qualified Database.Manager as DM
-import DependencyLicenceSpec (dependency, managerOn, root, rootPid)
-import Types (Acceptance (..), Attribution (..), CountedRelease (..), Disclosure (..), Licence (..), OwnLicence (..), Release (..), UsageCount (..), processIdToText, termsAsked)
+import DependencyLicenceSpec (dependency, managerOn, referenceOf, root, rootPid)
+import SubstanceRegistry (Cas (..))
+import Types (Acceptance (..), Attribution (..), CountedRelease (..), Database (..), Disclosure (..), Exchange (..), Licence (..), OwnLicence (..), Release (..), TechnosphereFlow (..), UsageCount (..), processIdToText, termsAsked)
 import Usage
 
 ecoinvent :: Release
@@ -71,9 +74,12 @@ managerDeclaring = managerUnder counting
 -- | Both databases loaded, the dependency declaring the release given under that licence.
 managerUnder :: Licence -> Maybe Release -> IO DM.DatabaseManager
 managerUnder licence release = do
-    manager <- managerOn root dependency licence
+    manager <- managerOn root dependency{dbTechFlows = M.singleton made (TechnosphereFlow made "steam" (techUnitId (referenceOf 1)) M.empty CasAbsent Nothing)} licence
     atomically $ modifyTVar' (DM.dmAvailableDbs manager) (M.adjust (\c -> c{dcRelease = release}) "dep")
     pure manager
+  where
+    made :: UUID
+    made = techFlowId (referenceOf 1)
 
 runLogged :: DM.DatabaseManager -> UsageLog -> Maybe Text -> AppM a -> IO (Either Int a)
 runLogged manager lg reader handler = either (Left . errHTTPCode) Right <$> runHandler (runApp env handler)
@@ -195,6 +201,12 @@ spec = do
                 `shouldReturn` [(Reading, "dep", ProcessKey supplied)]
             counts (\lg -> callMcp manager lg (Just "account-7") "propose_recipes" [("database", "root"), ("other_database", "dep"), ("process_ids", toJSON [supplied])])
                 `shouldReturn` [(Reading, "dep", ProcessKey supplied)]
+
+        it "counts the processes of a call where the tool reads them, whatever else the call names" $ do
+            let told tool other = [(useKind use, useDatabase use) | use <- toolUses tool (KM.fromList [("database", "root"), ("other_database", other), ("process_ids", toJSON [rootPid])])]
+            told "propose_recipes" Null `shouldBe` [(Reading, "root")]
+            told "propose_recipes" "dep" `shouldBe` [(Reading, "dep")]
+            told "score_activities" "dep" `shouldBe` [(Scoring, "root")]
 
         it "reads a copy's amounts as its source's release" $ do
             manager <- managerDeclaring Nothing

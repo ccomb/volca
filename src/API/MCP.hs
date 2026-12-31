@@ -9,7 +9,7 @@ It speaks two eras of the protocol on the same address. A client of the
 request; an older client opens with @initialize@ and is answered as 2025-03-26.
 POST carries every request; anything else is refused with 405.
 -}
-module API.MCP (mcpApp, mcpCountsAsActivity, WhileWorking, toolDefinitions, callTool, handleInitialize, webUrlBase, RpcRequest (..), RequestId (..), noRequestId, Era (..), Rejection (..), classify, sameOrigin, modernVersion, askingOf, TermsOutcome (..), Refusal (..), termsStep, toolAnswered, CallShape (..), Place (..), LineRole (..), Missing (..), AmountsOutcome (..), missingAmounts, fillAmounts, amountsStep, placeKey) where
+module API.MCP (mcpApp, mcpCountsAsActivity, WhileWorking, toolDefinitions, callTool, handleInitialize, webUrlBase, RpcRequest (..), RequestId (..), noRequestId, Era (..), Rejection (..), classify, sameOrigin, modernVersion, askingOf, TermsOutcome (..), Refusal (..), termsStep, toolAnswered, toolUses, CallShape (..), Place (..), LineRole (..), Missing (..), AmountsOutcome (..), missingAmounts, fillAmounts, amountsStep, placeKey) where
 
 import Control.Concurrent.STM (readTVarIO)
 import Data.Aeson
@@ -1076,7 +1076,7 @@ toolUses name args = do
     kind <- maybe [] pure (R.resourceUsage resource)
     (dbKey, pidKey) <-
         [ ("database", "process_id")
-        , (other, "process_ids")
+        , (if resource == R.ProposeRecipes then other else "database", "process_ids")
         , ("database_a", "process_id_a")
         , ("database_b", "process_id_b")
         , (other, "other_process_id")
@@ -1089,7 +1089,9 @@ toolUses name args = do
     pure (Use kind dbName (ProcessKey pid))
   where
     other :: Key
-    other = if KM.member "other_database" args then "other_database" else "database"
+    other = case KM.lookup "other_database" args of
+        Just (String _) -> "other_database"
+        _ -> "database"
 
 parseCallParams :: Value -> Maybe (Text, KeyMap Value)
 parseCallParams (Object o) = do
