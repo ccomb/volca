@@ -6,7 +6,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
 import GoldenData
 import Matrix (computeScalingVector)
-import Method.Mapping (LongTermMode (..), MatchStrategy (..), Resolution (..), buildMethodTables, processContributionsFromTables)
+import Method.Mapping (LongTermMode (..), MatchStrategy (..), Resolution (..), buildMethodTables, contributionsAt, flatActivityWeights)
 import Method.Types (FlowDirection (..), MethodCF (..))
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
@@ -37,11 +37,11 @@ contributionsOf :: Database -> BiosphereFlow -> IO (M.Map ProcessId Double)
 contributionsOf db flow = do
     scalingVec <- either (fail . show) pure =<< computeScalingVector db 0
     let tables = buildMethodTables mempty defaultUnitConfig M.empty (oneFactor flow)
-    pure (processContributionsFromTables defaultUnitConfig (dbUnits db) (dbBioFlows db) IncludeLongTerm db scalingVec tables)
+    pure (contributionsAt scalingVec db (flatActivityWeights defaultUnitConfig (dbUnits db) (dbBioFlows db) IncludeLongTerm db tables))
 
 spec :: Spec
 spec = do
-    describe "processContributionsFromTables - SAMPLE.min3" $ do
+    describe "flatActivityWeights - SAMPLE.min3" $ do
         it "only Z has a non-zero contribution for a CF=1 CO2 method" $ do
             db <- loadSampleDatabase "SAMPLE.min3"
             case findFlowByName db "carbon dioxide" of

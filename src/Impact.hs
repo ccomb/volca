@@ -40,6 +40,9 @@ module Impact (
     scoreSolutionWith,
     contributionsOf,
     processContributionsOf,
+    FlatWeights,
+    newFlatWeights,
+    processContributionsWith,
     withLongTermPolicy,
     LicencedSolution (..),
     WithheldPart (..),
@@ -66,7 +69,9 @@ import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Lazy as ML
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Set as S
@@ -85,9 +90,10 @@ import Method.Mapping (
     Participant (..),
     applyLongTermMode,
     computeLCIAScoreFromTables,
+    contributionsAt,
+    flatActivityWeights,
     inventoryContributions,
     placedFactors,
-    processContributionsFromTables,
     regionalizedContributionsCrossDB,
     regionalizedProcessContributions,
     sumRegionalizedLCIAScoreCrossDB,
@@ -417,22 +423,65 @@ processContributionsOf ::
     CheckedSolution ->
     IO (Either Text (M.Map (Text, ProcessId) Double))
 processContributionsOf dbManager collection method tables checkedSol = do
+    weights <- newFlatWeights
+    processContributionsWith weights dbManager collection method tables checkedSol
+
+{- | What one unit of each process brings to the methods read flat, worked out
+the first time a solution asks for it. Good for the solutions of one database
+of one manager, under one long-term policy: nothing else is in its keys.
+-}
+newtype FlatWeights = FlatWeights (IORef (ML.Map WeightsKey Vector))
+
+data WeightsKey = WeightsKey
+    { wkMethod :: !UUID
+    , wkDatabase :: !Text
+    , wkTables :: !ReadWith
+    }
+    deriving (Eq, Ord)
+
+-- | Whose tables a database is read flat with.
+data ReadWith = RootTables | OwnTables
+    deriving (Eq, Ord)
+
+newFlatWeights :: IO FlatWeights
+newFlatWeights = FlatWeights <$> newIORef ML.empty
+
+-- | Kept unevaluated, so that two threads asking for the same one share it.
+rememberedIn :: FlatWeights -> WeightsKey -> Vector -> IO Vector
+rememberedIn (FlatWeights held) key weights =
+    atomicModifyIORef' held $ \known -> case ML.lookup key known of
+        Just found -> (known, found)
+        Nothing -> (ML.insert key weights known, weights)
+
+{- | 'processContributionsOf', for a caller reading many solutions of the same
+database: the weights are worked out once for all of them.
+-}
+processContributionsWith ::
+    FlatWeights ->
+    DatabaseManager ->
+    CollectionName ->
+    Method ->
+    MethodTables ->
+    CheckedSolution ->
+    IO (Either Text (M.Map (Text, ProcessId) Double))
+processContributionsWith weights dbManager collection method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
     (mFlows, mUnits) <- solutionFlows dbManager sol
     perDb <- perDatabaseTables (\name db -> mapMethodToTablesCached dbManager name collection db) method sol
     let ltMode = SharedSolver.csLongTerm sol
-        regional (Participant name db sv dbTables) =
-            M.mapKeys (name,)
-                <$> regionalizedProcessContributions unitCfg mUnits mFlows ltMode db sv dbTables
-        flat (Participant name db sv _) =
-            M.mapKeys (name,) $
-                processContributionsFromTables unitCfg mUnits mFlows ltMode db sv tables
-    label method $
-        pure $
-            if anyRegionalized perDb
-                then M.unionsWith (+) <$> traverse regional perDb
-                else Right (M.unionsWith (+) (map flat perDb))
+        flatWeights :: ReadWith -> MethodTables -> Participant MethodTables -> IO Vector
+        flatWeights readWith by part =
+            rememberedIn
+                weights
+                WeightsKey{wkMethod = methodId method, wkDatabase = partName part, wkTables = readWith}
+                (flatActivityWeights unitCfg mUnits mFlows ltMode (partDatabase part) by)
+        named :: Participant MethodTables -> M.Map ProcessId Double -> M.Map (Text, ProcessId) Double
+        named part = M.mapKeysMonotonic (partName part,)
+        regional, flat :: Participant MethodTables -> IO (Either Text (M.Map (Text, ProcessId) Double))
+        regional part = (\own -> named part <$> regionalizedProcessContributions ltMode own part) <$> flatWeights OwnTables (partTables part) part
+        flat part = Right . named part . contributionsAt (partScaling part) (partDatabase part) <$> flatWeights RootTables tables part
+    label method (fmap (M.unionsWith (+)) . sequence <$> traverse (if anyRegionalized perDb then regional else flat) perDb)
 
 {- | The flows of an inventory the merged metadata has no record of.
 

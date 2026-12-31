@@ -2,6 +2,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
 {-# OPTIONS_GHC -O2 #-}
@@ -83,7 +84,8 @@ module Method.Mapping (
     findSimilarCFs,
     FlowContribution (..),
     inventoryContributions,
-    processContributionsFromTables,
+    contributionsAt,
+    flatActivityWeights,
     lookupCFForFlow,
     lookupEntryForFlow,
     characterizedFlowIds,
@@ -3156,48 +3158,38 @@ The score is @Σ_a s[a] · w[a]@ over this database's activity columns, and a
 column is one process: the term of that sum /is/ what the process contributed,
 so there is nothing to walk. A database whose mappings caught none of this
 method's located factors is read flat over its own slice instead, the way the
-score reads it, by the walk that resolves one factor per flow.
+score reads it, with the weights 'flatActivityWeights' gives by its tables.
 
 Returns the local process ids of this database; a caller reaching several has to
 keep them apart, because the same id in two databases is two processes.
 -}
 regionalizedProcessContributions ::
-    UnitConfig ->
-    UnitDB ->
-    BioFlowDB ->
     -- | What to do with the delayed long-term emissions
     LongTermMode ->
-    Database ->
-    -- | Scaling vector @s@ for this database
+    -- | The database read flat by its own tables, opened only when it is
     Vector ->
-    MethodTables ->
+    -- | The database, at the scaling the solve found for it
+    Participant MethodTables ->
     Either Text (M.Map ProcessId Double)
-regionalizedProcessContributions unitCfg unitDB flowDB ltMode db scalingVec tables =
-    case regionalPathOf tables of
-        Left err -> Left err
-        Right (Just raw) -> do
+regionalizedProcessContributions ltMode flat (Participant _ db scalingVec tables) =
+    regionalPathOf tables >>= \case
+        Just raw -> do
             checkScalingLength raw scalingVec
-            Right (columnTerms raw)
-        Right Nothing ->
-            Right (processContributionsFromTables unitCfg unitDB flowDB ltMode db scalingVec tables)
-  where
-    -- One term of the dot product per process, the zero ones left out: a
-    -- process that contributed nothing is not a row anybody wants. The flat
-    -- branch above keeps them, which no caller can tell apart: a zero sorts
-    -- last under |contribution| and no limit reaches it.
-    columnTerms :: RegionalActivityWeights -> M.Map ProcessId Double
-    columnTerms raw =
-        let weights = weightsUnder ltMode raw
-            actIdx = dbActivityIndex db
-         in M.fromList
-                [ (fromIntegral pid, term)
-                | pid <- [0 .. V.length actIdx - 1]
-                , let !col = fromIntegral (actIdx V.! pid) :: Int
-                , col >= 0
-                , col < U.length weights
-                , let !term = U.unsafeIndex scalingVec col * U.unsafeIndex weights col
-                , term /= 0
-                ]
+            Right (contributionsAt scalingVec db (weightsUnder ltMode raw))
+        Nothing -> Right (contributionsAt scalingVec db flat)
+
+{- | What each process brings at this scaling, given what one unit of it brings.
+A process that brings nothing is left out: it is not a row anybody wants.
+-}
+contributionsAt :: Vector -> Database -> Vector -> M.Map ProcessId Double
+contributionsAt scalingVec db weights =
+    M.fromList
+        [ (fromIntegral pid, term)
+        | (pid, column) <- V.toList (V.indexed (dbActivityIndex db))
+        , let !col = fromIntegral column :: Int
+              !term = scalingVec U.! col * weights U.! col
+        , term /= 0
+        ]
 
 {- | Turn per-flow shares into the rows a surface publishes, and the flow UUIDs
 the merged metadata has no record of. Same contract as
@@ -3971,17 +3963,16 @@ inventoryContributions unitConfig unitDB flowDB inventory tables =
                         !row = FlowContribution flow cfVal contribution
                      in (row : contribs, unknowns)
 
-{- | Per-process LCIA contributions for one DB + one method, driven by
-'MethodTables' + a merged 'BioFlowDB'. Dep-DB flows land a CF
+{- | What one unit of each process of a database brings to a method, when its
+factors do not depend on a place: one weight per activity column. It is the same
+at any scaling, so a caller reading many solutions works it out once.
+
+Driven by 'MethodTables' + a merged 'BioFlowDB'. Dep-DB flows land a CF
 via (name, medium, subcompartment) fallback – same lookup path as
 'inventoryContributions' – so this helper can be called per-DB while
 walking a cross-DB dependency graph and still characterize every flow.
-
-Iterates @dbBiosphereTriples db@; for each @(flowRow, colIdx, bioVal)@ it
-attributes @bioVal * scaling[col] * CF@ (in the method's unit, after
-flow-unit → CF-unit conversion) to the process owning @colIdx@.
 -}
-processContributionsFromTables ::
+flatActivityWeights ::
     UnitConfig ->
     UnitDB ->
     BioFlowDB ->
@@ -3990,60 +3981,30 @@ processContributionsFromTables ::
     -}
     LongTermMode ->
     Database ->
-    Vector ->
     MethodTables ->
-    M.Map ProcessId Double
-processContributionsFromTables unitConfig unitDB flowDB ltMode db scalingVec tables =
-    U.foldl' step M.empty (dbBiosphereTriples db)
+    Vector
+flatActivityWeights unitConfig unitDB flowDB ltMode db tables = U.create $ do
+    weights <- MU.replicate (V.length (dbActivityIndex db)) 0
+    U.forM_ (dbBiosphereTriples db) $ \(SparseTriple flowRow column amount) ->
+        MU.modify weights (+ amount * effectiveCF U.! fromIntegral flowRow) (fromIntegral column)
+    pure weights
   where
-    actIdx = dbActivityIndex db
-    bioFlows = V.map brFlow (dbBiosphereOrder db)
-    nFlows = V.length bioFlows
-    nActs = V.length actIdx
+    -- The factor of each row of the biosphere matrix, once: a flow is on many lines.
+    effectiveCF :: Vector
+    effectiveCF = U.convert (V.map (factorOf . brFlow) (dbBiosphereOrder db))
 
+    factorOf :: UUID -> Double
+    factorOf flow
+        | excluded flow = 0
+        | otherwise = fromMaybe 0 $ do
+            known <- M.lookup flow flowDB
+            cf <- lookupCascadeCF unitDB tables flowDB flow
+            pure (convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (Just known) cf 1.0)
+
+    excluded :: UUID -> Bool
     excluded = case ltMode of
         IncludeLongTerm -> const False
         ExcludeLongTerm -> isLongTermFlow flowDB
-
-    -- Precompute the effective CF (CF value × flow→CF unit conversion factor)
-    -- per biosphere-matrix row so the triple loop becomes pure arithmetic.
-    -- O(|bioFlows|) once, vs O(|triples| × map-lookups) before. A long-term
-    -- flow gets 0 under 'ExcludeLongTerm', dropping it exactly as the inventory
-    -- pre-filter would.
-    effectiveCF :: U.Vector Double
-    effectiveCF = U.generate nFlows $ \i ->
-        let flowUUID = bioFlows V.! i
-            mflow = M.lookup flowUUID flowDB
-         in if excluded flowUUID
-                then 0
-                else case mflow of
-                    Nothing -> 0
-                    Just _ -> case lookupCascadeCF unitDB tables flowDB flowUUID of
-                        Nothing -> 0
-                        Just cf -> convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) mflow cf 1.0
-
-    -- Invert dbActivityIndex (pid -> col) into (col -> pid) as an unboxed
-    -- vector for O(1) per-triple lookup. Assumes matrix cols are dense in
-    -- [0..nActs-1], which matches the existing index construction.
-    colToProc :: U.Vector Int
-    colToProc = U.create $ do
-        mv <- MU.replicate nActs (-1 :: Int)
-        V.imapM_ (\pid col -> MU.write mv (fromIntegral col) pid) actIdx
-        pure mv
-
-    step acc (SparseTriple flowRow colIdx bioVal) =
-        let cf = effectiveCF U.! fromIntegral flowRow
-         in if cf == 0
-                then acc
-                else
-                    let colI = fromIntegral colIdx :: Int
-                        pid = colToProc U.! colI
-                     in if pid < 0
-                            then acc
-                            else
-                                let scale = scalingVec U.! colI
-                                    pid' = fromIntegral pid :: ProcessId
-                                 in M.insertWith (+) pid' (bioVal * scale * cf) acc
 
 -- ────────────────────────────────────────────────────────────────────────────
 -- Multi-method scoring (set-level)

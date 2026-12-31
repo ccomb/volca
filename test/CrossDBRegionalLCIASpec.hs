@@ -564,15 +564,7 @@ spec = describe "cross-DB regional LCIA" $ do
                         sum
                             [ sum
                                 ( M.elems
-                                    ( MM.processContributionsFromTables
-                                        kgUnitConfig
-                                        (dbUnits depDb)
-                                        (dbBioFlows depDb)
-                                        IncludeLongTerm
-                                        db
-                                        sc
-                                        (tablesOf n)
-                                    )
+                                    (MM.contributionsAt sc db (MM.flatActivityWeights kgUnitConfig (dbUnits depDb) (dbBioFlows depDb) IncludeLongTerm db (tablesOf n)))
                                 )
                             | SS.Reached n db sc <- NE.toList (SS.csScalings sol)
                             ]

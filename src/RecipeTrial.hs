@@ -58,7 +58,7 @@ import Database.Recipe (Blocking (..))
 import Database.RecipeFile (FileName, Variant)
 import Database.RecipeWrite (RecipesReport, Stopped (..), Tried (..), boughtByHand, tryRecipes)
 import EcoSpold.Common (acrossCapabilities)
-import Impact (PartScore (..), ProcessParts (..), checkSolution, processContributionsOf, scoreSolution, splitProcessParts, withheldDatabases)
+import Impact (PartScore (..), ProcessParts (..), checkSolution, newFlatWeights, processContributionsWith, scoreSolution, splitProcessParts, withheldDatabases)
 import Method.Types (Method (..))
 import Service (convertActivityForAPI)
 import SharedSolver (computeInventoryMatrixWithDepsCached)
@@ -260,6 +260,7 @@ computedIn manager asked moved =
         Nothing -> pure M.empty
         Just loaded -> do
             units <- getMergedUnitConfig manager
+            weights <- newFlatWeights
             let db = ldDatabase loaded
                 computed :: (ProcessRef, ProcessId, Activity) -> IO (ProcessRef, Computed)
                 computed (ref, pid, act) = do
@@ -273,7 +274,7 @@ computedIn manager asked moved =
                 scoreOf db' solution method = do
                     tables <- mapMethodToTablesCached manager name (taCollection asked) db' method
                     score <- scoreSolution manager (taCollection asked) method tables solution
-                    parts <- processContributionsOf manager (taCollection asked) method tables solution
+                    parts <- processContributionsWith weights manager (taCollection asked) method tables solution
                     withheld <- withheldDatabases manager SeeDetailedScores (checkedSolution solution)
                     pure TriedScore{tsMethod = methodId method, tsScore = TriedValue <$> score <*> (unsigned . splitProcessParts withheld <$> parts)}
             M.fromList <$> acrossCapabilities computed [(ref, pid, act) | ref <- S.toList moved, Just pid <- [processOf db ref], Just act <- [getActivity db pid]]
