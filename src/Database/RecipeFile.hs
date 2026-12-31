@@ -858,7 +858,10 @@ exceptionOf recipe part =
     new = named `andThen` \name -> refusing [ptSays part "the recipe has a line of this name" | name `elem` map rlName (rcLines recipe)] name
 
     check :: Checked Text
-    check = needed textValue "check" part `andThen` \key -> refusing [ptSays part ("no check is named " <> key) | key `notElem` map ckKey (rcChecks recipe)] key
+    check =
+        needed textValue "check" part `andThen` \key -> case find ((== key) . ckKey) (rcChecks recipe) of
+            Nothing -> refuse ("no check is named " <> key)
+            Just one -> refusing [ptSays part "the left side of this check reads no column, so that an accepted value would always pass: turn its two sides round" | null (ckLeft one)] key
 
     has :: Text -> Bool
     has key = M.member key (ptValues part)

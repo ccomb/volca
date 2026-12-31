@@ -194,7 +194,8 @@ recipes = describe "RecipeFile recipes" $ do
 
     refusedExceptions :: [(M.Map FileName Text, Text)]
     refusedExceptions =
-        [ (M.adjust (<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lpg\"\nremove = true\n") "ginning.toml" chainFiles, "ginning.toml, exception IN organic, lpg: reason is missing")
+        [ (changed "ginning.toml" "left = \"fibre\"" "left = 1000" (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 1000"] mass), "ginning.toml, exception IN organic, mass: the left side of this check reads no column, so that an accepted value would always pass: turn its two sides round")
+        , (M.adjust (<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lpg\"\nremove = true\n") "ginning.toml" chainFiles, "ginning.toml, exception IN organic, lpg: reason is missing")
         , (M.adjust (<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lpg\"\nremove = true\nreason = \" \"\n") "ginning.toml" chainFiles, "ginning.toml, exception IN organic, lpg: reason is empty")
         , (M.adjust (<> "\n[[exceptions]]\nline = \"lpg\"\nremove = true\nreason = \"why\"\n") "ginning.toml" chainFiles, "ginning.toml, exceptions 1: variant is missing")
         , (except ["line = \"lpg\""], "ginning.toml, exception IN organic, lpg: says neither replace, remove, add nor accept")
