@@ -148,7 +148,7 @@ databaseParser =
                     <> cmd "create-activities" (DbCreateActivities <$> writeArgsParser) "Write new processes into a database from a JSON file"
                     <> cmd "replace-activity" (DbReplaceActivity <$> replaceArgsParser) "Rewrite one process of a database from a JSON file"
                     <> cmd "edit-exchanges" (DbEditExchanges <$> editArgsParser) "Change one process's inventory or texts from a JSON file, keeping its identity"
-                    <> cmd "recipes" recipesParser "Read or write the process model of a database, the recipes and tables it computes processes from, as files of a folder"
+                    <> cmd "recipes" recipesParser "Read, try or write the process model of a database, the recipes and tables it computes processes from, as files of a folder"
                 )
             )
 
@@ -156,6 +156,7 @@ recipesParser :: Parser DatabaseAction
 recipesParser =
     subparser
         ( cmd "get" (DbRecipesGet <$> folderArgs "Folder to write the files in, made if it is not there" <*> flag KeepDiffering ReplaceDiffering (long "force" <> help "Replace a file of the folder that says something else")) "Write the files of the model in a folder"
+            <> cmd "try" (DbRecipesTry <$> folderArgs "Folder whose .csv and .toml files are tried" <*> textOpt "method" (Just 'm') "COLLECTION" "Method collection to score with") "Score what sending the files of a folder would change, before and after, and write nothing"
             <> cmd "write" (DbRecipesWrite <$> folderArgs "Folder whose .csv and .toml files are sent" <*> optTextOpt "note" Nothing "TEXT" "Why, in a sentence, kept in the database's history") "Send the files of a folder, and compute the processes again. A file of the model that is not in the folder stays"
         )
   where

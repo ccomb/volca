@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 169** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 170** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2490,6 +2490,34 @@ answers 403 to every request reading it. Each entry is
 ``"organizations"`` for the counts with each reader's organization and
 email domain. Empty when nothing is asked, and against an engine older
 than wire revision 78.
+
+##### `Client.try_recipes(files: Mapping[str, str | None], collection: str, *, db_name: str | None = None) -> dict`
+
+What a write of these files would change, scored and not written::
+
+    told = client.try_recipes({"bakery.csv": "bakery,place,power\nnorth,IN,700\n"}, "EF 3.1")
+    for one in told["processes"]:
+        one["variant"], one["fate"]  # ("north", "changes")
+        one["before"]["scores"], one["after"]["scores"]
+
+``files`` are those of `write_recipes`, and ``collection`` the
+method collection to score with. ``processes`` holds each process of
+the model that would appear, leave, change or stop, and those that buy
+from one of them, each with its ``exchanges`` and its ``scores``
+``before`` and ``after``. A process that stops says why in
+``reasons``; ``heldBack`` names the checks that would keep one from
+being made.
+
+A score comes with ``withoutSign``, what each process of the chain
+adds summed without its sign: a score near zero can hide large parts
+that cancel. A database whose detail the engine does not show counts
+there as one process.
+
+``refusals`` says what would refuse the write, whose own answer is
+``write``. ``unchanged`` counts the processes that do not move, and
+``consumers`` names those written by hand that buy from one that does.
+Nothing is kept, so an engine that takes no change answers too. Needs
+wire revision 170.
 
 ##### `Client.undo_method_edit(collection: str, *, line: int | None = None) -> dict`
 

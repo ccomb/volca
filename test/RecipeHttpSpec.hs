@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | A process model read and written over HTTP: what the engine answers is
@@ -5,6 +6,7 @@ pinned whole, since a script or a page reads it field by field.
 -}
 module RecipeHttpSpec (spec) where
 
+import Control.Concurrent.QSem (newQSem)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Data.Aeson (Value (..), decode, object, parseJSON, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
@@ -16,17 +18,23 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
+import System.Timeout (timeout)
 import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
 import qualified API.Resources as R
 import ActivityWriteHandlerSpec (sent)
+import App.Env (AppEnv (..))
+import Config (DatabaseConfig (..), HostingConfig (..))
 import Database.Edit (copyDatabase)
-import Database.Manager (DatabaseManager (dmLoadedDbs))
+import Database.Manager (DatabaseManager (..))
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), reservedHeader)
-import FlowFactorsSpec (envOf)
-import ReadOnlySpec (isToolError, toolText)
+import FlowFactorsSpec (envOf, methodNamed)
+import LicenceEnforcementSpec (detailKept)
+import Method.Types (Method (..))
+import ReadOnlySpec (hosting, isToolError, toolText)
 import RecipeFixture
+import RecipeScoresSpec (apart, counted, warming)
 import Types (ProcessRef, processRefText)
 import Usage (anonymous)
 
@@ -110,6 +118,72 @@ spec = describe "a process model over HTTP" $ do
             madeBy manager "background" compostRef `shouldReturn` Just Null
             _ <- built =<< copyDatabase manager "model" "copied"
             madeBy manager "copied" farm `shouldReturn` Just (variant "farm" "IN organic")
+    describe "tried" $ do
+        it "answers each process that would change with its lines and its scores, before and after, and writes nothing" $
+            withCounted $ \manager -> do
+                _ <- posting manager (files sentFiles)
+                past <- history manager
+                before <- linesOf manager (minted "farm" "IN organic")
+                (status, answer) <- trying manager (tried better)
+                history manager `shouldReturn` past
+                linesOf manager (minted "farm" "IN organic") `shouldReturn` before
+                told <- maybe (fail ("unread: " <> show answer)) pure (decode answer)
+                _ <- posting manager (files better)
+                after <- linesOf manager (minted "farm" "IN organic")
+                (status, KM.delete "processes" (KM.delete "write" told))
+                    `shouldBe` (200, KM.fromList ["refusals" .= ([] :: [Text]), "methods" .= [object ["id" .= methodId climate, "name" .= ("Climate change" :: Text), "unit" .= ("kg CO2 eq" :: Text)]], "unchanged" .= (1 :: Int), "consumers" .= ([] :: [Value])])
+                (KM.lookup "write" told >>= parseMaybe parseJSON)
+                    `shouldBe` Just (KM.fromList (silent <> ["blocked" .= [lpgMissing], "files" .= named (changed "chain.csv" "IN,1700" "IN,2550" chainFiles)]))
+                [farm, ginning] <- pure (processesOf told)
+                KM.toList (KM.delete "before" (KM.delete "after" farm)) `shouldBe` KM.toList (KM.fromList (naming "farm" "IN organic" <> ["processId" .= processRefText (minted "farm" "IN organic"), "fate" .= ("changes" :: Text), "reasons" .= ([] :: [Text]), "heldBack" .= ([] :: [Text])]))
+                KM.lookup "variant" ginning `shouldBe` Just "IN organic"
+                (within ["before", "exchanges"] farm, within ["after", "exchanges"] farm) `shouldBe` (before, after)
+                (before == after) `shouldBe` False
+                [(moment, score) | moment <- ["before", "after"], Just score <- [scoreAt moment farm]] `shouldBeNear` [("before", ofFarm 1700), ("after", ofFarm 2550)]
+
+        it "gives what would refuse the write beside the scores" $
+            withCounted $ \manager -> do
+                _ <- posting manager (files sentFiles)
+                (status, answer) <- trying manager (tried (changed "chain.csv" "180,0,30" "180,,30" sentFiles))
+                told <- maybe (fail ("unread: " <> show answer)) pure (decode answer)
+                [ginning] <- pure (processesOf told)
+                (status, KM.lookup "fate" ginning, KM.lookup "reasons" ginning, KM.lookup "after" ginning) `shouldBe` (200, Just "stops", Just (toJSON (["chain.csv, IN organic: lpg_ginning is empty"] :: [Text])), Just Null)
+                KM.lookup "refusals" told `shouldNotBe` Just (toJSON ([] :: [Text]))
+
+        it "is refused for a method collection that is not loaded, a database that is not there, and a request that misspells a field or lacks one" $
+            withCounted $ \manager -> do
+                (unknown, why) <- trying manager (files sentFiles <> ["collection" .= ("nowhere" :: Text)])
+                (unknown, T.isInfixOf "counted" (body why)) `shouldBe` (404, True)
+                fst <$> sent (envOf manager) "POST" ["elsewhere", "recipes", "try"] (object (tried sentFiles)) `shouldReturn` 404
+                fst <$> trying manager (files sentFiles) `shouldReturn` 400
+                fst <$> trying manager ("note" .= ("why" :: Text) : tried sentFiles) `shouldReturn` 400
+                fst <$> trying manager (tried (M.singleton "farm.toml" "name = ")) `shouldReturn` 400
+
+        it "is answered by a read-only engine, up to the processes it scores at once" $
+            withCounted $ \manager -> do
+                _ <- posting manager (files sentFiles)
+                let limited most = (envOf manager){aeHostingConfig = Just (atMost most)}
+                fst <$> sent (limited 1) "POST" ["model", "recipes", "try"] (object (tried better)) `shouldReturn` 403
+                fst <$> sent (limited 2) "POST" ["model", "recipes", "try"] (object (tried better)) `shouldReturn` 200
+
+        it "is scored whatever the licence of the database it buys from keeps to itself" $
+            withCounted $ \manager -> do
+                _ <- posting manager (files sentFiles)
+                atomically (modifyTVar' (dmAvailableDbs manager) (M.adjust (\held -> held{dcLicence = detailKept}) "background"))
+                (status, answer) <- trying manager (tried better)
+                let farms = take 1 (maybe [] processesOf (decode answer))
+                status `shouldBe` 200
+                [("after", score) | farm <- farms, Just score <- [scoreAt "after" farm]] `shouldBeNear` [("after" :: Text, ofFarm 2550)]
+
+        it "ends on an engine that scores one request at a time" $ do
+            withCounted $ \manager -> do
+                slot <- newQSem 1
+                let one = manager{dmScoringSlots = Just slot}
+                _ <- posting one (files sentFiles)
+                timeout 60000000 (fst <$> trying one (tried better)) `shouldReturn` Just 200
+                -- The slot is given back.
+                timeout 60000000 (fst <$> trying one (tried better)) `shouldReturn` Just 200
+
     describe "through the tools of an assistant" $ do
         it "makes the example of the tool's description, sent as it is" $
             withEmptyModel $ \manager -> do
@@ -126,6 +200,21 @@ spec = describe "a process model over HTTP" $ do
                 KM.lookup "process_page" told `shouldBe` Just "https://volca.example/db/model/activity/{processId}"
                 kept <- calling manager Nothing "get_recipes" []
                 KM.lookup "files" kept `shouldBe` Just (named chainFiles)
+
+        it "tries a change: the scores by category, before and after, and only the lines that differ" $
+            withCounted $ \manager -> do
+                _ <- posting manager (files sentFiles)
+                told <- calling manager Nothing "try_recipes" ["files" .= named better, "collection" .= ("counted" :: Text)]
+                KM.lookup "units" told `shouldBe` Just (object ["Climate change" .= ("kg CO2 eq" :: Text)])
+                (KM.lookup "write" told >>= parseMaybe parseJSON >>= KM.lookup "files") `shouldBe` (Nothing :: Maybe Value)
+                [farm, ginning] <- pure (processesOf told)
+                [(moment, score) | moment <- ["before", "after"], Just score <- [within ["scores", "Climate change", moment] farm >>= parseMaybe parseJSON]] `shouldBeNear` [("before", ofFarm 1700), ("after", ofFarm 2550)]
+                -- The ginning buys the same: its score alone moves.
+                KM.lookup "lines" ginning `shouldBe` Nothing
+                (length <$> (within ["lines", "before"] farm >>= parseMaybe parseJSON :: Maybe [Value]), length <$> (within ["lines", "after"] farm >>= parseMaybe parseJSON :: Maybe [Value])) `shouldBe` (Just 2, Just 2)
+                whole <- calling manager Nothing "try_recipes" ["files" .= named better, "collection" .= ("counted" :: Text), "verbose" .= True]
+                (_, answer) <- trying manager (tried better)
+                (KM.lookup "processes" whole, KM.lookup "methods" whole) `shouldBe` (KM.lookup "processes" =<< decode answer, KM.lookup "methods" =<< decode answer)
 
         it "names in a process what computes it" $
             withEmptyModel $ \manager -> do
@@ -146,6 +235,48 @@ spec = describe "a process model over HTTP" $ do
         answer <- callTool anonymous manager [] Nothing site noRequestId tool (KM.fromList ("database" .= ("model" :: Text) : args))
         text <- maybe (fail ("no text in " <> show answer)) pure (toolText answer)
         pure (if isToolError answer then KM.singleton "error" (String text) else fromMaybe (KM.singleton "unread" (String text)) (decode (BL.fromStrict (TE.encodeUtf8 text))))
+
+    better :: M.Map FileName Text
+    better = changed "chain.csv" "IN,1700" "IN,2550" sentFiles
+
+    -- An engine that holds a method collection, and a model whose suppliers each emit something else.
+    withCounted :: (DatabaseManager -> IO a) -> IO a
+    withCounted act = withCreated apart $ \manager _ -> do
+        atomically (modifyTVar' (dmLoadedMethods manager) (M.insert "counted" counted))
+        act manager
+
+    climate :: Method
+    climate = methodNamed 1 "Climate change" "kg CO2 eq" []
+
+    tried :: M.Map FileName Text -> [(KM.Key, Value)]
+    tried texts = files texts <> ["collection" .= ("counted" :: Text)]
+
+    trying :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
+    trying manager = sent (envOf manager) "POST" ["model", "recipes", "try"] . object
+
+    -- The farm of the example, at this yield.
+    ofFarm :: Double -> Double
+    ofFarm hectare = warming * (5000 / hectare * 0.3 + 5000 * 0.015 * 0.01 * 44 / 28 / hectare)
+
+    processesOf :: KM.KeyMap Value -> [KM.KeyMap Value]
+    processesOf told = fromMaybe [] (KM.lookup "processes" told >>= parseMaybe parseJSON)
+
+    within :: [KM.Key] -> KM.KeyMap Value -> Maybe Value
+    within path one = foldl (\held key -> held >>= parseMaybe parseJSON >>= KM.lookup key) (Just (Object one)) path
+
+    scoreAt :: KM.Key -> KM.KeyMap Value -> Maybe Double
+    scoreAt moment one =
+        within [moment, "scores"] one >>= parseMaybe parseJSON >>= \case
+            [score] -> KM.lookup "score" score >>= parseMaybe parseJSON
+            _ -> Nothing
+
+    linesOf :: DatabaseManager -> ProcessRef -> IO (Maybe Value)
+    linesOf manager ref = do
+        (_, answer) <- sent (envOf manager) "GET" ["model", "activity", processRefText ref] Null
+        pure (within ["activity", "exchanges"] =<< decode answer)
+
+    atMost :: Int -> HostingConfig
+    atMost most = (hosting True){hcMaxBatchActivities = Just most}
 
     variantIn :: KM.KeyMap Value -> Maybe (Text, Text)
     variantIn one = (,) <$> (KM.lookup "recipe" one >>= parseMaybe parseJSON) <*> (KM.lookup "variant" one >>= parseMaybe parseJSON)

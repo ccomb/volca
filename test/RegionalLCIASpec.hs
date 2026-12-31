@@ -522,15 +522,8 @@ spec = do
             mappings = regionalMappings [("FR", 2), ("DE", 3), ("GLO", 4)]
             tables = buildTables db M.empty mappings
             scaling = U.fromList [1, 2, 4]
-            byProcess m =
-                regionalizedProcessContributions
-                    kgUnitConfig
-                    (dbUnits db)
-                    (dbBioFlows db)
-                    m
-                    db
-                    scaling
-                    tables
+            at m scaled = regionalizedProcessContributions m (flatActivityWeights kgUnitConfig (dbUnits db) (dbBioFlows db) m db tables) (Participant "root" db scaled tables)
+            byProcess m = at m scaling
 
         it "gives each activity the term of the score it is" $
             byProcess IncludeLongTerm
@@ -552,15 +545,7 @@ spec = do
 
         it "leaves out an activity that contributed nothing" $ do
             -- Nothing is demanded of the DE activity, so it is not a row.
-            let quiet =
-                    regionalizedProcessContributions
-                        kgUnitConfig
-                        (dbUnits db)
-                        (dbBioFlows db)
-                        IncludeLongTerm
-                        db
-                        (U.fromList [1, 0, 4])
-                        tables
+            let quiet = at IncludeLongTerm (U.fromList [1, 0, 4])
             fmap M.keys quiet `shouldBe` Right [0, 2]
 
     describe "a factor named with a place (statedPlaceFactors)" $ do

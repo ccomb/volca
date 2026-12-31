@@ -4,7 +4,7 @@
 same, they are exported the same, and the package of the model gives them again
 on another engine.
 -}
-module RecipeScoresSpec (spec) where
+module RecipeScoresSpec (spec, apart, counted, warming, writeModel, scoresUnder) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (forM_, void, (<=<))
@@ -144,9 +144,13 @@ writeByHand manager = do
 
 -- | The score of each process of a database, by the name of the process.
 scoresOf :: DatabaseManager -> Text -> IO [(Text, Double)]
-scoresOf manager name = do
+scoresOf manager name = map (first (activityName . snd)) <$> scoresUnder counted manager name
+
+-- | The score of each process of a database under the one method of this collection, by its identifier and what is written of it.
+scoresUnder :: MethodCollection -> DatabaseManager -> Text -> IO [((ProcessRef, Activity), Double)]
+scoresUnder collection manager name = do
     loaded <- maybe (fail (T.unpack name <> " is not loaded")) pure =<< getDatabase manager name
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "counted" counted)
+    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "counted" collection)
     units <- getMergedUnitConfig manager
     methods <- maybe [] mcMethods . M.lookup "counted" <$> readTVarIO (dmLoadedMethods manager)
     let score :: ProcessId -> IO Double
@@ -154,7 +158,9 @@ scoresOf manager name = do
             solution <- built =<< SS.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) (ldDatabase loaded) name (ldSharedSolver loaded) process
             checked <- either (fail . show) pure =<< checkSolution manager SeeDetailedScores solution
             built . fmap sum . sequenceA =<< batchedScoresFor manager name (CollectionName "counted") (ldDatabase loaded) checked methods
-    traverse (\(process, activity) -> (,) (activityName activity) <$> score process) (zip [0 ..] (V.toList (dbActivities (ldDatabase loaded))))
+    traverse
+        (\(process, (ref, activity)) -> (,) (uncurry ProcessRef ref, activity) <$> score process)
+        (zip [0 ..] (zip (V.toList (dbProcessIdTable (ldDatabase loaded))) (V.toList (dbActivities (ldDatabase loaded)))))
 
 -- | The whole answer of an export to this format, without the files that describe it.
 exported :: DatabaseManager -> WritableFormat -> IO BL.ByteString

@@ -5,13 +5,15 @@
 module API.Types.Recipes where
 
 import API.JsonOptions (Stripped (..), parseClosed)
-import API.Types.Activity (VariantAPI)
+import API.Types.Activity (ExchangeWithUnit, VariantAPI)
 import API.Types.Database (SupplierElsewhere, SupplierInSeveral)
-import Data.Aeson (FromJSON (..), ToJSON)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON)
+import Data.Char (toLower)
 import Data.JournalFile (Source)
 import Data.Map.Strict (Map)
-import Data.OpenApi (ToSchema)
+import Data.OpenApi (ToSchema (..), fromAesonOptions, genericDeclareNamedSchema)
 import Data.Text (Text)
+import Data.UUID (UUID)
 import GHC.Generics (Generic)
 
 {- | Files of a process model to write, by name: a text replaces the file of that
@@ -31,6 +33,113 @@ data RecipesWriteRequest = RecipesWriteRequest
 -- | A misspelt @files@ would make what is waiting, which nobody asked: it is refused.
 instance FromJSON RecipesWriteRequest where
     parseJSON = parseClosed
+
+-- | Files of a process model to try, as a write would send them, and the method collection to score with.
+data RecipesTryRequest = RecipesTryRequest
+    { rtqFiles :: Map Text (Maybe Text)
+    , rtqCollection :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped RecipesTryRequest)
+
+-- | Closed as the write is, so that what is tried is what would be written.
+instance FromJSON RecipesTryRequest where
+    parseJSON = parseClosed
+
+-- | What a write of these files would change. Nothing is written.
+data RecipesTrialAPI = RecipesTrialAPI
+    { rtaWrite :: RecipesAPI
+    -- ^ What the write would answer
+    , rtaRefusals :: [Text]
+    -- ^ What would refuse the write; empty when it would go through
+    , rtaMethods :: [TrialMethodAPI]
+    -- ^ The impact categories of the scores
+    , rtaProcesses :: [TriedProcessAPI]
+    -- ^ The processes of the model that would appear, leave or change, and those that buy from them however far
+    , rtaUnchanged :: Int
+    -- ^ How many processes of the model neither change nor buy from one that does
+    , rtaConsumers :: [TrialConsumerAPI]
+    -- ^ The processes written by hand that buy from one of these, whose scores are not given
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipesTrialAPI)
+
+data TrialMethodAPI = TrialMethodAPI
+    { tmaId :: UUID
+    , tmaName :: Text
+    , tmaUnit :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TrialMethodAPI)
+
+data TriedProcessAPI = TriedProcessAPI
+    { tpaRecipe :: Text
+    , tpaVariant :: Text
+    , tpaProcessId :: Text
+    , tpaFate :: TriedFate
+    , tpaReasons :: [Text]
+    -- ^ Why it stops
+    , tpaHeldBack :: [Text]
+    -- ^ The checks that keep the write from making it, its scores being those it would have
+    , tpaBefore :: Maybe TriedStateAPI
+    , tpaAfter :: Maybe TriedStateAPI
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TriedProcessAPI)
+
+-- | What a write would do to a process of the model, on the wire as its word in lower case.
+data TriedFate
+    = Appears
+    | -- | Its files would no longer describe it.
+      Leaves
+    | Changes
+    | -- | It is made today, and could not be any more.
+      Stops
+    deriving (Eq, Show, Generic)
+
+fateOptions :: Options
+fateOptions = defaultOptions{constructorTagModifier = map toLower}
+
+instance ToJSON TriedFate where
+    toJSON = genericToJSON fateOptions
+
+instance FromJSON TriedFate where
+    parseJSON = genericParseJSON fateOptions
+
+instance ToSchema TriedFate where
+    declareNamedSchema = genericDeclareNamedSchema (fromAesonOptions fateOptions)
+
+data TriedStateAPI = TriedStateAPI
+    { tsaExchanges :: [ExchangeWithUnit]
+    , tsaScores :: [TriedScoreAPI]
+    -- ^ One per impact category; none when its chain cannot be computed
+    , tsaNotScored :: Maybe Text
+    -- ^ Why its chain cannot be computed
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TriedStateAPI)
+
+data TriedScoreAPI = TriedScoreAPI
+    { toaMethodId :: UUID
+    , toaScore :: Maybe Double
+    -- ^ Per unit of its product; null when this category gives none
+    , toaWithoutSign :: Maybe Double
+    -- ^ What each process of the chain adds, summed without its sign: a score near zero can hide large parts that cancel. A database whose detail this engine does not show counts as one process
+    , toaNotScored :: Maybe Text
+    -- ^ Why this category gives no score
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TriedScoreAPI)
+
+data TrialConsumerAPI = TrialConsumerAPI
+    { tcaProcessId :: Text
+    , tcaName :: Text
+    , tcaLocation :: Text
+    , tcaBuysFrom :: Text
+    -- ^ The process of the model it buys from
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TrialConsumerAPI)
 
 -- | A process model as the database keeps it, and what a write did or would do. Each list is there, empty when it has nothing to say.
 data RecipesAPI = RecipesAPI

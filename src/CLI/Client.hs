@@ -203,6 +203,11 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             notHeld <- fillModelFolder differing (dfFolder at) kept >>= orStop . first T.unpack
             mapM_ (reportProgress Warning . T.unpack) (notHeldLines notHeld)
             output fmt jp (savedIn at answer)
+        Database (DbRecipesTry at collection) -> do
+            requireEngineWire mgr rc 170 "recipes try"
+            files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack
+            answer <- apiPost mgr rc (recipesPath at ++ "/try") (object ["files" .= files, "collection" .= collection]) >>= orStop
+            output fmt jp (Right answer)
         Database (DbRecipesWrite at note) -> do
             requireEngineWire mgr rc 169 "recipes write"
             files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack

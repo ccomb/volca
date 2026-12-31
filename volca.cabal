@@ -105,6 +105,7 @@ library
                      , Database.Recipe
                      , Database.RecipeFile
                      , Database.RecipeWrite
+                     , RecipeTrial
                      , Database.MatrixBuild
                      , Database.Patch
                      , Database.Quality
@@ -165,6 +166,7 @@ library
                      , API.MCP.CategoryName
                      , API.MCP.Columnar
                      , API.OpenApi
+                     , API.RecipeTrial
                      , API.Resources
                      , API.Licenses
                      , CLI.Types
@@ -498,6 +500,7 @@ test-suite lca-tests
                      , RecipeHttpSpec
                      , RecipeScoresSpec
                      , RecipeWriteSpec
+                     , RecipeTrialSpec
                      , RecipeJournalSpec
                      , RecordedSupplierSpec
                      , ReadBackFixture

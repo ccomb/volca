@@ -15,7 +15,8 @@ import API.DatabaseHandlers (explainCFToAPI, explainedFlowAPI, simpleAction)
 import qualified API.DatabaseHandlers as DBHandlers
 import qualified API.MethodEditHandlers as MethodEdit
 import qualified API.OpenApi
-import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), CollectionReachAPI (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CountedIn (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowCompartment (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GeographyAPI, GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), NamedCategory (..), NewFlowFactors (..), NewFlowsFactors (..), NewFlowsRequest (..), NoFactorHere (..), NotConverted (..), PairRefusal, ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), Quantity (..), RecipesAPI, RecipesWriteRequest, ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef, toNewFlow)
+import API.RecipeTrial (trialToAPI)
+import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), CollectionReachAPI (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CountedIn (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowCompartment (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GeographyAPI, GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), NamedCategory (..), NewFlowFactors (..), NewFlowsFactors (..), NewFlowsRequest (..), NoFactorHere (..), NotConverted (..), PairRefusal, ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), Quantity (..), RecipesAPI, RecipesTrialAPI, RecipesTryRequest (..), RecipesWriteRequest, ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef, toNewFlow)
 import qualified API.Types.MonteCarlo as MC
 import qualified API.Types.ScoreDifference as SD
 import App.Env (AppEnv (..), AppM, counted, countedEach, httpOrigin, runApp, withScoringSlot)
@@ -66,6 +67,7 @@ import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), DatabaseSetupInfo (..), LoadedDatabase (..), getDatabase, getMergedUnitConfig)
 import qualified Database.Manager as DM
 import Database.Quality (QualityOffender (..))
+import Database.RecipeFile (FileName (..))
 import Database.Requirements (ReleaseSubstitution)
 import Database.SystemModel (Traced (..), tracedRule)
 import Draw (Iteration (..), LineKey (..), Seed (..))
@@ -95,6 +97,7 @@ import qualified MonteCarlo
 import Numeric (showFFloat)
 import Parametric (Input (..), Moving (..), describeParameterRefusal)
 import Progress (ProgressLevel (Info, Warning), getLogLines, reportProgress)
+import RecipeTrial (TrialAsked (..), TrialRefusal (..), tryModel)
 import qualified ReducedModel as RM
 import qualified Search.Normalize as Normalize
 import Servant
@@ -357,6 +360,8 @@ type LCAAPI =
                 -- The recipes and tables the database makes processes from
                 :<|> "db" :> Capture "dbName" Text :> "recipes" :> Get '[JSON] RecipesAPI
                 :<|> "db" :> Capture "dbName" Text :> "recipes" :> ReqBody '[JSON] RecipesWriteRequest :> Post '[JSON] RecipesAPI
+                -- What a write of these files would change, scored and not written
+                :<|> "db" :> Capture "dbName" Text :> "recipes" :> "try" :> ReqBody '[JSON] RecipesTryRequest :> Post '[JSON] RecipesTrialAPI
                 -- Scenarios: named sets of parameter values saved on a database
                 :<|> "db" :> Capture "dbName" Text :> "scenarios" :> Get '[JSON] [ScenarioAPI]
                 :<|> "db" :> Capture "dbName" Text :> "scenarios" :> Capture "name" Text :> ReqBody '[JSON] ScenarioSaveRequest :> Put '[JSON] [ScenarioAPI]
@@ -1817,6 +1822,31 @@ batchImpactsH dbName collectionName methodParam topFlowsParam ltMode req = do
             , birReadingNotice = readingNotice (mcScoringSets collection)
             }
 
+{- | What a write of these files of a process model would change, scored against
+every method of a collection. It writes nothing, so whoever reads the model
+may ask for it, on an engine that takes no change too. It holds a second
+database while it runs: the slot is taken before that one is built.
+-}
+tryRecipesH :: Text -> RecipesTryRequest -> AppM RecipesTrialAPI
+tryRecipesH dbName req = do
+    DBHandlers.refuseUnlessGranted ReadInventory dbName
+    hosting <- asks aeHostingConfig
+    dbManager <- asks aeDbManager
+    collections <- liftIO (readTVarIO (dmLoadedMethods dbManager))
+    methods <- maybe (throwError err404{errBody = collectionNotLoadedBody (rtqCollection req) (M.keys collections)}) (pure . mcMethods) (M.lookup (rtqCollection req) collections)
+    let request =
+            TrialAsked
+                { taDatabase = dbName
+                , taFiles = M.mapKeysMonotonic FileName (rtqFiles req)
+                , taCollection = DM.CollectionName (rtqCollection req)
+                , taMethods = methods
+                , taLimit = \processes -> Config.scoringRefusal hosting processes Nothing
+                }
+    withScoringSlot dbManager (liftIO (tryModel dbManager request)) >>= \case
+        Left (NothingToTry refusal) -> DBHandlers.refuseWrite refusal
+        Left (TooMany why) -> throwError err403{errBody = BSL.fromStrict (T.encodeUtf8 why)}
+        Right trial -> pure (trialToAPI methods trial)
+
 -- | Why a Monte Carlo request cannot be run as written, if it cannot.
 monteCarloRefusal :: MC.MonteCarloRequest -> Maybe Text
 monteCarloRefusal req
@@ -2380,7 +2410,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 169: the claim of a line whose supplier was found and recorded,
+(revision 170: the trial of a change of a process model, @recipes/try@, which
+scores what a write of these files would change without writing it;
+revision 169: the claim of a line whose supplier was found and recorded,
 @ClaimRecorded@, with the identifier of that supplier and the database it was
 found in, @null@ for the one that holds the line, and the reasons
 @recorded_in_several@ of a supplier that several databases hold and the one it
@@ -2815,7 +2847,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 169
+currentWireVersion = 170
 
 getVersion :: AppM Value
 getVersion = do
@@ -5332,6 +5364,7 @@ lcaServer env = hoistServer lcaAPI (runApp env) handlers
             :<|> DBHandlers.editFlowsHandler
             :<|> DBHandlers.readRecipesHandler
             :<|> DBHandlers.writeRecipesHandler
+            :<|> tryRecipesH
             :<|> DBHandlers.listScenariosHandler
             :<|> DBHandlers.saveScenarioHandler
             :<|> DBHandlers.dropScenarioHandler

@@ -4187,6 +4187,43 @@ class Client:
         self._require_wire(169, "get_recipes", engine_hint="0.22.0")
         return self._call("get_recipes", db_name=self._db(db_name))
 
+    def try_recipes(
+        self,
+        files: Mapping[str, str | None],
+        collection: str,
+        *,
+        db_name: str | None = None,
+    ) -> dict:
+        """What a write of these files would change, scored and not written::
+
+            told = client.try_recipes({"bakery.csv": "bakery,place,power\\nnorth,IN,700\\n"}, "EF 3.1")
+            for one in told["processes"]:
+                one["variant"], one["fate"]  # ("north", "changes")
+                one["before"]["scores"], one["after"]["scores"]
+
+        ``files`` are those of :meth:`write_recipes`, and ``collection`` the
+        method collection to score with. ``processes`` holds each process of
+        the model that would appear, leave, change or stop, and those that buy
+        from one of them, each with its ``exchanges`` and its ``scores``
+        ``before`` and ``after``. A process that stops says why in
+        ``reasons``; ``heldBack`` names the checks that would keep one from
+        being made.
+
+        A score comes with ``withoutSign``, what each process of the chain
+        adds summed without its sign: a score near zero can hide large parts
+        that cancel. A database whose detail the engine does not show counts
+        there as one process.
+
+        ``refusals`` says what would refuse the write, whose own answer is
+        ``write``. ``unchanged`` counts the processes that do not move, and
+        ``consumers`` names those written by hand that buy from one that does.
+        Nothing is kept, so an engine that takes no change answers too. Needs
+        wire revision 170.
+        """
+        self._require_wire(170, "try_recipes", engine_hint="0.22.0")
+        body = {"files": dict(files), "collection": collection}
+        return self._call("try_recipes", body=body, db_name=self._db(db_name))
+
     def write_recipes(
         self,
         files: Mapping[str, str | None],
