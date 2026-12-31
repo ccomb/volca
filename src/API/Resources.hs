@@ -169,6 +169,7 @@ data Resource
     | GetRecipeLines
     | TryRecipes
     | GetRecipeSheet
+    | ProposeRecipes
     | WriteRecipes
     | ListScenarios
     | SaveScenario
@@ -296,6 +297,7 @@ resourceMutates r = case r of
     GetRecipeLines -> False
     TryRecipes -> False
     GetRecipeSheet -> False
+    ProposeRecipes -> False
     WriteRecipes -> True
     ListScenarios -> False
     SaveScenario -> True
@@ -400,6 +402,7 @@ resourceNeeds r = case r of
     GetRecipeLines -> Just ReadInventory
     TryRecipes -> Just ReadInventory
     GetRecipeSheet -> Just ReadInventory
+    ProposeRecipes -> Just ReadInventory
     WriteRecipes -> Just ReadInventory
     -- Values a caller chose, never the database's.
     ListScenarios -> Nothing
@@ -487,6 +490,7 @@ resourceUsage r = case r of
     GetRecipeLines -> Just Reading
     TryRecipes -> Nothing
     GetRecipeSheet -> Nothing
+    ProposeRecipes -> Just Reading
     WriteRecipes -> Nothing
     ListScenarios -> Nothing
     SaveScenario -> Nothing
@@ -592,6 +596,7 @@ apiPath r = case r of
     GetRecipeLines -> Just (GET, ["db", "{dbName}", "recipes", "lines"])
     TryRecipes -> Just (POST, ["db", "{dbName}", "recipes", "try"])
     GetRecipeSheet -> Just (POST, ["db", "{dbName}", "recipes", "sheet"])
+    ProposeRecipes -> Just (POST, ["db", "{dbName}", "recipes", "from"])
     WriteRecipes -> Just (POST, ["db", "{dbName}", "recipes"])
     ListScenarios -> Just (GET, ["db", "{dbName}", "scenarios"])
     SaveScenario -> Just (PUT, ["db", "{dbName}", "scenarios", "{name}"])
@@ -687,6 +692,7 @@ mcpName r = case r of
     GetRecipeLines -> "get_recipe_lines"
     TryRecipes -> "try_recipes"
     GetRecipeSheet -> "get_recipe_sheet"
+    ProposeRecipes -> "propose_recipes"
     WriteRecipes -> "write_recipes"
     ListScenarios -> "list_scenarios"
     SaveScenario -> "save_scenario"
@@ -1468,6 +1474,14 @@ description r = case r of
         \no process or several answer, with those to choose from: write its id in \
         \suppliers.csv; refusals, what would refuse the write. try_recipes gives the \
         \scores."
+    ProposeRecipes ->
+        "Make a family of processes already written: the files of a process model \
+        \that makes each of them as it is, what they share written once and the rest \
+        \in a row for each. They must make one same amount of product, and be \
+        \written here or be in another database. Answer: files and takeOver, to give \
+        \as they are to try_recipes, then to write_recipes (take_over); unstated, by \
+        \process, what the files do not say of it. Nothing is written. To add a \
+        \process to the family, add a row to its table."
     WriteRecipes ->
         T.concat
             [ "LCA / ACV: make a family of processes from a table: one recipe, one \
@@ -2306,6 +2320,11 @@ params r = case r of
         , pTakeOver
         , pKeep
         , Param "recipe" "string" Optional "The variants of this recipe alone."
+        ]
+    ProposeRecipes ->
+        [ pDatabase
+        , Param "process_ids" "array" Required "The processes to make a family of, by process_id."
+        , Param "other_database" "string" Optional "The database these processes are in, when it is not the one to write the family in. They stay there as they are."
         ]
     WriteRecipes ->
         [ pDatabase

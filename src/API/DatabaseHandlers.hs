@@ -49,6 +49,8 @@ module API.DatabaseHandlers (
     readRecipesHandler,
     sheetOfRecipesHandler,
     askedSheet,
+    recipesFromHandler,
+    askedFrom,
     writeRecipesHandler,
     recipesToAPI,
     flowsReportToAPI,
@@ -224,6 +226,8 @@ import API.Types (
     QualityOffenderAPI (..),
     QualityReportAPI (..),
     RecipesAPI (..),
+    RecipesFromAPI (..),
+    RecipesFromRequest (..),
     RecipesSheetAPI,
     RecipesSheetRequest (..),
     RecipesWriteRequest (..),
@@ -255,7 +259,7 @@ import API.Types (
     toParameterEdits,
     toProcessChange,
  )
-import App.Env (AppEnv (..), AppM, httpOrigin, withScoringSlot)
+import App.Env (AppEnv (..), AppM, countedEach, httpOrigin, withScoringSlot)
 import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), SoftwareConfig (..), hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
 import qualified Config
 import Control.Concurrent.STM (readTVarIO)
@@ -270,7 +274,7 @@ import Data.Int (Int32)
 import Data.JournalFile (Author (..), Origin, Source, channelCode, withoutAuthors)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import Data.Traversable (for)
@@ -299,6 +303,7 @@ import Database.Edit (
     Naming (..),
     NewDatabase (..),
     ParametersReport (..),
+    ProcessesOf (..),
     RecipesSent (..),
     SeveralWritten (..),
     SpareChoice (..),
@@ -320,6 +325,7 @@ import Database.Edit (
     editFlows,
     importRefusalText,
     importWork,
+    recipesFrom,
     recipesSheet,
     refusalMessage,
     setProducts,
@@ -427,6 +433,7 @@ import Database.Manager (
 import qualified Database.Quality as Quality
 import Database.Recipe (Blocking (..), Uncounted (..), notCountedText)
 import Database.RecipeFile (DatabaseName (..), FileName (..), FlowKey (..), LineName (..), RecipeName (..), RowKey (..), SupplierKey (..), Variant (..))
+import Database.RecipeFrom (Proposal (..))
 import Database.RecipeWrite (Changed (chAfter, chBefore, chDatabase, chKey), RecipesAsked (..), RecipesReport (..))
 import Database.RelinkMapping (readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution)
@@ -517,6 +524,7 @@ import Types (
     withheldSentence,
  )
 import UnitConversion (UnitConfig)
+import Usage (ProcessKey (..), UsageKind (..))
 import Xlsx (Workbook, openWorkbook)
 import Zip (zipStreamed)
 
@@ -1196,6 +1204,27 @@ askedSheet :: DatabaseManager -> Text -> RecipesSheetRequest -> IO (Either Write
 askedSheet manager dbName req =
     (>>= either (Left . Malformed . NE.toList) Right . sheetToAPI (rsqRecipe req))
         <$> recipesSheet manager dbName RecipesAsked{raFiles = M.mapKeysMonotonic FileName (rsqFiles req), raTakeOver = fold (rsqTakeOver req), raKeep = fold (rsqKeep req)}
+
+{- | The files of a family that makes processes already written. They hold the
+amounts of these, and what the model of the database holds: both must be granted.
+-}
+recipesFromHandler :: Text -> RecipesFromRequest -> AppM RecipesFromAPI
+recipesFromHandler dbName req =
+    countedEach Reading (fromMaybe dbName (rfqOtherDatabase req)) (const (map ProcessKey (NE.toList (rfqProcessIds req)))) $ do
+        mapM_ (refuseUnlessGranted ReadInventory) (dbName : maybeToList (rfqOtherDatabase req))
+        dbManager <- asks aeDbManager
+        either refuseWrite pure =<< liftIO (askedFrom dbManager dbName req)
+
+askedFrom :: DatabaseManager -> Text -> RecipesFromRequest -> IO (Either WriteRefusal RecipesFromAPI)
+askedFrom manager dbName req = fmap told <$> recipesFrom manager dbName ProcessesOf{poProcesses = rfqProcessIds req, poElsewhere = rfqOtherDatabase req}
+  where
+    told :: Proposal -> RecipesFromAPI
+    told proposal =
+        RecipesFromAPI
+            { rfrFiles = M.mapKeysMonotonic (\(FileName name) -> name) (prFiles proposal)
+            , rfrTakeOver = map processRefText (prTakeOver proposal)
+            , rfrUnstated = M.mapKeysMonotonic processRefText (prLost proposal)
+            }
 
 {- | Write files of a process model. The answer gives every file back, whose
 tables hold the amounts, so it is refused where the reading is.

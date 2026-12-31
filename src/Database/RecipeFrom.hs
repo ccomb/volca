@@ -10,7 +10,8 @@ column. Once written with the processes taken over, the files change none of
 them. What a model cannot state of them is listed.
 -}
 module Database.RecipeFrom (
-    Origin (..),
+    Places (..),
+    Loaded (..),
     Proposal (..),
     proposed,
 ) where
@@ -55,11 +56,17 @@ import Types
 import UnitConversion (UnitConfig)
 
 -- | Where the processes are, and where their model is to be written.
-data Origin = Origin
-    { orHolding :: !(DatabaseName, Database)
-    , orSource :: !(Maybe (DatabaseName, Database))
+data Places = Places
+    { plHolding :: !Loaded
+    , plSource :: !(Maybe Loaded)
     -- ^ The database the processes are in, when it is another one.
-    , orUnits :: !UnitConfig
+    , plUnits :: !UnitConfig
+    }
+
+-- | A database, under the name a model gives it.
+data Loaded = Loaded
+    { ldName :: !DatabaseName
+    , ldHeld :: !Database
     }
 
 data Proposal = Proposal
@@ -74,44 +81,44 @@ data Proposal = Proposal
 type Checked = Validation (NonEmpty Text)
 
 -- | A family that makes these processes, or everything that keeps one from being made.
-proposed :: Origin -> NonEmpty Text -> Either (NonEmpty Text) Proposal
-proposed origin ids = do
-    found <- toEither (traverse (asked origin) (nubbed id ids))
-    members <- toEither (traverse (memberOf origin) (nubbed bhProcess found))
+proposed :: Places -> NonEmpty Text -> Either (NonEmpty Text) Proposal
+proposed places ids = do
+    found <- toEither (traverse (asked places) (nubbed id ids))
+    members <- toEither (traverse (memberOf places) (nubbed bhProcess found))
     toEither (alikeIn members)
-    let family = familyOf (heldBook origin) members
-    files <- first NE.singleton (filesOf origin family members)
-    book <- readBook =<< first NE.singleton (written (heldBook origin) files)
+    let family = familyOf (heldBook places) members
+    files <- first NE.singleton (filesOf places family members)
+    book <- readBook =<< first NE.singleton (written (heldBook places) files)
     carried <- toEither (traverse (carriedBy book family) (NE.zip (fmKeys family) members))
     pure
         Proposal
             { prFiles = files
-            , prTakeOver = if isNothing (orSource origin) then map memberRef (toList members) else []
+            , prTakeOver = if isNothing (plSource places) then map memberRef (toList members) else []
             , prLost = M.fromList [(memberRef member, lost) | (member, after) <- zip (toList members) (toList carried), Just lost <- [NE.nonEmpty (lostBetween (bhActivity (mbProcess member)) after)]]
             }
 
 nubbed :: (Ord key) => (a -> key) -> NonEmpty a -> NonEmpty a
 nubbed key (one :| others) = one :| filter ((/= key one) . key) (nubOrdOn key others)
 
-heldBook :: Origin -> RecipeBook
-heldBook = rsBook . dbRecipes . snd . orHolding
+heldBook :: Places -> RecipeBook
+heldBook = rsBook . dbRecipes . ldHeld . plHolding
 
 -- ---------------------------------------------------------------------------
 -- The processes
 -- ---------------------------------------------------------------------------
 
 -- | The database the processes are in.
-sourceOf :: Origin -> Database
-sourceOf origin = maybe (snd (orHolding origin)) snd (orSource origin)
+sourceOf :: Places -> Database
+sourceOf places = ldHeld (fromMaybe (plHolding places) (plSource places))
 
 -- | The database the processes are in, as the model names it.
-sourceHome :: Origin -> SupplierHome
-sourceHome = maybe Here (In . fst) . orSource
+sourceHome :: Places -> SupplierHome
+sourceHome = maybe Here (In . ldName) . plSource
 
-asked :: Origin -> Text -> Checked ByHand
-asked origin wanted = case orSource origin of
-    Nothing -> writtenByHand (snd (orHolding origin)) wanted
-    Just (DatabaseName name, db) -> case resolveRow db wanted of
+asked :: Places -> Text -> Checked ByHand
+asked places wanted = case plSource places of
+    Nothing -> writtenByHand (ldHeld (plHolding places)) wanted
+    Just (Loaded (DatabaseName name) db) -> case resolveRow db wanted of
         Nothing -> failure (wanted <> ": " <> name <> " holds no such process")
         Just (MadeRow made) -> pure (ByHand (Block.mbProcess made) (Block.mbActivity made))
         Just (WrittenRow (WholeRow _ _)) -> several
@@ -160,12 +167,12 @@ memberRef = bhProcess . mbProcess
 memberName :: Member -> Text
 memberName = processName . bhActivity . mbProcess
 
-memberOf :: Origin -> ByHand -> Checked Member
-memberOf origin process = Member process <$> product' <*> (summed <$> traverse line [one | one <- exchanges act, not (exchangeIsReference one), exchangeAmount one /= 0]) <* refusing [title <> " has no " <> what | (what, "") <- [("name", activityName act), ("place", activityLocation act)]] ()
+memberOf :: Places -> ByHand -> Checked Member
+memberOf places process = Member process <$> product' <*> (summed <$> traverse line [one | one <- exchanges act, not (exchangeIsReference one), exchangeAmount one /= 0]) <* refusing [title <> " has no " <> what | (what, "") <- [("name", activityName act), ("place", activityLocation act)]] ()
   where
     ref = bhProcess process
     act = bhActivity process
-    db = sourceOf origin
+    db = sourceOf places
 
     title :: Text
     title = processName act
@@ -188,7 +195,7 @@ memberOf origin process = Member process <$> product' <*> (summed <$> traverse l
     wasteName flow = maybe (UUID.toText flow) wfName (M.lookup flow (dbWasteFlows db))
 
     taken :: Exchange -> LineTaken
-    taken = takenIn (orUnits origin) db ref
+    taken = takenIn (plUnits places) db ref
 
     line :: Exchange -> Checked Line
     line one = case one of
@@ -216,8 +223,8 @@ memberOf origin process = Member process <$> product' <*> (summed <$> traverse l
     -- A supplier as the database that holds the model names it.
     seenFrom :: SupplierHome -> SupplierHome
     seenFrom = \case
-        Here -> sourceHome origin
-        In name | name == fst (orHolding origin) -> Here
+        Here -> sourceHome places
+        In name | name == ldName (plHolding places) -> Here
         home -> home
 
     summed :: [Line] -> [Line]
@@ -429,8 +436,8 @@ data Drafted = Drafted
     , dfLines :: ![Written]
     }
 
-filesOf :: Origin -> Family -> NonEmpty Member -> Either Text (Map FileName FileSent)
-filesOf origin family members = evalState (assembled <$> naming) (S.fromList [fmName family, fmCommon family, "row", "total"])
+filesOf :: Places -> Family -> NonEmpty Member -> Either Text (Map FileName FileSent)
+filesOf places family members = evalState (assembled <$> naming) (S.fromList [fmName family, fmCommon family, "row", "total"])
   where
     acts :: NonEmpty Activity
     acts = bhActivity . mbProcess <$> members
@@ -439,7 +446,7 @@ filesOf origin family members = evalState (assembled <$> naming) (S.fromList [fm
     lanes = lanesOf members
 
     shared :: Shared
-    shared = sharedRows origin family members (nubOrdOn lnTarget (concatMap mbLines members))
+    shared = sharedRows places family members (nubOrdOn lnTarget (concatMap mbLines members))
 
     keyOf :: Target -> Text
     keyOf target = M.findWithDefault "" target (sdKeys shared)
@@ -500,7 +507,7 @@ filesOf origin family members = evalState (assembled <$> naming) (S.fromList [fm
     -- One of the tables shared by every model, with these rows more, unless there are none.
     withRowsIn :: Text -> [[Text]] -> Either Text (Maybe (FileName, FileSent))
     withRowsIn _ [] = Right Nothing
-    withRowsIn name rows = Just . (,) file . asTable . extended <$> maybe (Right (Grid header [])) (fmap gridOf . readCsv) (M.lookup file (bookTexts (heldBook origin)))
+    withRowsIn name rows = Just . (,) file . asTable . extended <$> maybe (Right (Grid header [])) (fmap gridOf . readCsv) (M.lookup file (bookTexts (heldBook places)))
       where
         file :: FileName
         file = FileName (name <> ".csv")
@@ -597,8 +604,8 @@ data Shared = Shared
     , sdSuppliers, sdFlows :: ![[Text]]
     }
 
-sharedRows :: Origin -> Family -> NonEmpty Member -> [Line] -> Shared
-sharedRows origin family members lines' =
+sharedRows :: Places -> Family -> NonEmpty Member -> [Line] -> Shared
+sharedRows places family members lines' =
     Shared
         { sdKeys = M.fromList [(lnTarget line, either id fst given) | (line, given) <- keyed]
         , sdSuppliers = [new : row | (_, Right (new, Selling row)) <- keyed]
@@ -606,7 +613,7 @@ sharedRows origin family members lines' =
         }
   where
     sheets :: Sheets
-    sheets = bookSheets (heldBook origin)
+    sheets = bookSheets (heldBook places)
 
     keyed :: [(Line, Either Text (Text, NewRow))]
     keyed = zip lines' (snd (mapAccumL keyFor (S.fromList (map T.toLower ([one | SupplierKey one <- M.keys (shSuppliers sheets)] <> [one | FlowKey one <- M.keys (shFlows sheets)]))) lines'))
@@ -636,13 +643,13 @@ sharedRows origin family members lines' =
 
     -- The variant that makes a process, of this family or of the model there is.
     variantAt :: SupplierHome -> ProcessRef -> Maybe Variant
-    variantAt home ref = asum [Variant (RecipeName (fmName family)) <$> (if home == sourceHome origin then M.lookup ref ofFamily else Nothing), if home == Here then M.lookup ref ofModel else Nothing]
+    variantAt home ref = asum [Variant (RecipeName (fmName family)) <$> (if home == sourceHome places then M.lookup ref ofFamily else Nothing), if home == Here then M.lookup ref ofModel else Nothing]
 
     ofFamily :: Map ProcessRef RowKey
     ofFamily = M.fromList (zip (map memberRef (toList members)) (toList (fmKeys family)))
 
     ofModel :: Map ProcessRef Variant
-    ofModel = M.fromList [(ref, variant) | (variant, ref) <- madeVariants (dbRecipes (snd (orHolding origin)))]
+    ofModel = M.fromList [(ref, variant) | (variant, ref) <- madeVariants (dbRecipes (ldHeld (plHolding places)))]
 
 -- | A row to add, without its key.
 data NewRow = Selling ![Text] | Flowing ![Text]

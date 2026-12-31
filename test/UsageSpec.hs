@@ -11,7 +11,8 @@ buys from the dependency, so a computation on the root reads both.
 module UsageSpec (spec, callMcp, counting) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
-import Data.Aeson (encode, object, (.=))
+import Control.Monad (void)
+import Data.Aeson (Value (..), encode, object, toJSON, (.=))
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
@@ -26,9 +27,11 @@ import Network.Wai.Internal (ResponseReceived (..))
 import Servant (errHTTPCode, runHandler)
 import Test.Hspec
 
+import API.DatabaseHandlers (recipesFromHandler)
 import API.MCP (Era (..), mcpApp, modernVersion)
 import qualified API.Resources as R
 import API.Routes (getActivityComparison, getActivityInventory)
+import API.Types (RecipesFromRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Data.JournalFile (Author (..))
@@ -90,11 +93,11 @@ runLogged manager lg reader handler = either (Left . errHTTPCode) Right <$> runH
             }
 
 -- | One tools/call on @\/mcp@ from a client of the old era, with the headers given.
-callMcp :: DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Text)] -> IO ()
+callMcp :: DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Value)] -> IO ()
 callMcp = callMcpIn Legacy
 
 -- | One tools/call on @\/mcp@ from a client of the given era.
-callMcpIn :: Era -> DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Text)] -> IO ()
+callMcpIn :: Era -> DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Value)] -> IO ()
 callMcpIn era manager lg reader tool args = do
     app <- mcpApp manager [] [] False Nothing Nothing id (Just lg)
     let meta = case era of
@@ -180,6 +183,19 @@ spec = do
             map (\l -> (ulKind l, ulDatabase l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Comparing, "dep"), (Comparing, "root")]
 
+        it "counts the processes a family is made of in the database they are read from, by the route as by the tool" $ do
+            manager <- managerDeclaring (Just ecoinvent)
+            let supplied = processIdToText dependency 0
+                counts act = do
+                    lg <- newUsageLog
+                    () <- act lg
+                    map (\l -> (ulKind l, ulDatabase l, ulProcess l)) . upLines <$> readUsage lg 0
+            DM.acceptTerms manager (Just "account-7") (termsAsked [("dep", counting)])
+            counts (\lg -> void (runLogged manager lg Nothing (recipesFromHandler "root" (RecipesFromRequest (NE.singleton supplied) (Just "dep")))))
+                `shouldReturn` [(Reading, "dep", ProcessKey supplied)]
+            counts (\lg -> callMcp manager lg (Just "account-7") "propose_recipes" [("database", "root"), ("other_database", "dep"), ("process_ids", toJSON [supplied])])
+                `shouldReturn` [(Reading, "dep", ProcessKey supplied)]
+
         it "reads a copy's amounts as its source's release" $ do
             manager <- managerDeclaring Nothing
             atomically $
@@ -200,7 +216,7 @@ spec = do
             lg <- newUsageLog
             -- Terms that count are accepted first, as the reader would through accept_terms.
             DM.acceptTerms manager (Just "account-7") (termsAsked [("dep", counting)])
-            callMcp manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", rootPid)]
+            callMcp manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", String rootPid)]
             map (\l -> (ulKind l, ulProcess l, ulHeldAs l, ulReader l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Inventorying, ProcessKey rootPid, Just rootNaming, Just "account-7")]
 
@@ -208,7 +224,7 @@ spec = do
             manager <- managerDeclaring (Just ecoinvent)
             lg <- newUsageLog
             DM.acceptTerms manager (Just "account-7") (termsAsked [("dep", counting)])
-            callMcpIn Modern manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", rootPid)]
+            callMcpIn Modern manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", String rootPid)]
             map (\l -> (ulKind l, ulProcess l, ulReader l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Inventorying, ProcessKey rootPid, Just "account-7")]
 

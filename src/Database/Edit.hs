@@ -83,6 +83,8 @@ module Database.Edit (
     databaseHistory,
     databaseRecipes,
     recipesSheet,
+    recipesFrom,
+    ProcessesOf (..),
     databaseProvenance,
 ) where
 
@@ -205,7 +207,8 @@ import Database.Manager (
     withRuntime,
  )
 import Database.Rebuild (Transfer, processKey, resolveProcess)
-import Database.RecipeFile (Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
+import Database.RecipeFile (DatabaseName (..), Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
+import Database.RecipeFrom (Loaded (..), Places (..), Proposal, proposed)
 import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), Sheet, WriteContext (..), planRecipes, readRecipes, sheetOf)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
@@ -1234,6 +1237,26 @@ recipesSheet manager dbName asked =
     getDatabase manager dbName >>= \case
         Nothing -> pure (Left (NotLoaded dbName))
         Just loaded -> first (Malformed . NE.toList) . (`sheetOf` asked) <$> writeContext manager (ldDatabase loaded)
+
+-- | Processes already written, and the database they are in when it is not the one to write their model in.
+data ProcessesOf = ProcessesOf
+    { poProcesses :: !(NonEmpty Text)
+    , poElsewhere :: !(Maybe Text)
+    }
+
+-- | The files of a model that would make these processes in this database. Nothing is written.
+recipesFrom :: DatabaseManager -> Text -> ProcessesOf -> IO (Either WriteRefusal Proposal)
+recipesFrom manager dbName asked = do
+    units <- getMergedUnitConfig manager
+    holding <- loaded dbName
+    source <- traverse loaded (find (/= dbName) (poElsewhere asked))
+    pure $ do
+        held <- holding
+        from <- sequence source
+        first (Malformed . NE.toList) (proposed Places{plHolding = held, plSource = from, plUnits = units} (poProcesses asked))
+  where
+    loaded :: Text -> IO (Either WriteRefusal Loaded)
+    loaded name = maybe (Left (NotLoaded name)) (Right . Loaded (DatabaseName name) . ldDatabase) <$> getDatabase manager name
 
 -- | What a model written in this database can buy from: itself, and those of the loaded databases it draws suppliers from.
 writeContext :: DatabaseManager -> Database -> IO WriteContext

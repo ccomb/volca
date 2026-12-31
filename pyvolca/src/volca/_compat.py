@@ -45,6 +45,8 @@ trial of a change of a process model, which ``try_recipes()`` asks for, the
 processes taken over by a model or kept out of it, which ``take_over`` and
 ``keep`` name, a file of a model given as what it says in place of its text,
 every line of files that are not written, which ``get_recipe_sheet()`` reads,
+the files of a model that makes processes already written, which
+``propose_recipes()`` answers,
 and the lines of the recipe a process is computed from, which
 ``get_recipe_lines()`` reads;
 revision 169 added the

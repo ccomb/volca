@@ -65,6 +65,7 @@ WRAPPER_OPERATIONS = [
     "get_recipe_lines",
     "try_recipes",
     "get_recipe_sheet",
+    "propose_recipes",
     "write_recipes",
     "list_scenarios",
     "save_scenario",

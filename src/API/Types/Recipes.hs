@@ -10,6 +10,7 @@ import API.Types.Database (SupplierElsewhere, SupplierInSeveral)
 import Data.Aeson (FromJSON (..), Object, Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON)
 import Data.Char (toLower)
 import Data.JournalFile (Source)
+import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import Data.OpenApi (ToSchema (..), fromAesonOptions, genericDeclareNamedSchema)
 import Data.Text (Text)
@@ -315,6 +316,30 @@ data RecipesSheetRequest = RecipesSheetRequest
 
 instance FromJSON RecipesSheetRequest where
     parseJSON = parseClosed
+
+-- | Processes already written, to make a family of.
+data RecipesFromRequest = RecipesFromRequest
+    { rfqProcessIds :: NonEmpty Text
+    , rfqOtherDatabase :: Maybe Text
+    -- ^ The database they are in, when it is not the one to write the family in
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped RecipesFromRequest)
+
+instance FromJSON RecipesFromRequest where
+    parseJSON = parseClosed
+
+-- | The files of a process model that makes processes already written. Nothing is written.
+data RecipesFromAPI = RecipesFromAPI
+    { rfrFiles :: Map Text FileSent
+    -- ^ Each file as what it says, for a sheet, a trial or a write to take as it is
+    , rfrTakeOver :: [Text]
+    -- ^ The processes for the write to take over: those asked, unless they are in another database
+    , rfrUnstated :: Map Text (NonEmpty Text)
+    -- ^ By process, what it states that the files do not
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipesFromAPI)
 
 -- | A process model line by line, as these files would make it. Nothing is written.
 data RecipesSheetAPI = RecipesSheetAPI

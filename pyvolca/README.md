@@ -2008,6 +2008,25 @@ and the duplicates, the factors one key answers to at one place.
 Compartments and locations are read as ``compare_method_collections``
 reads them.
 
+##### `Client.propose_recipes(process_ids: Sequence[str], *, other_database: str | None = None, db_name: str | None = None) -> dict`
+
+The files of a process model that makes processes already written,
+each as it is::
+
+    family = client.propose_recipes([north, south])
+    client.write_recipes(family["files"], take_over=family["takeOver"])
+
+What the processes share is written once, and the rest in a row for
+each; a row added to that table is one process more. They make one
+same amount of product. They were written in this database, or are in
+``other_database``, where they stay as they are.
+
+``files`` holds each file as what it says, which
+`get_recipe_sheet`, `try_recipes` and
+`write_recipes` take. ``unstated`` names, by process, what it
+states that the files do not. Nothing is written. Needs wire revision
+170.
+
 ##### `Client.quality_report(db_name: str | None = None, *, limit: int | None = None) -> dict`
 
 The database's structural quality report, as the engine sends it.

@@ -3,7 +3,7 @@
 {- | A process model proposed from processes already written: once written with
 them taken over, none of them changes.
 -}
-module RecipeFromSpec (spec) where
+module RecipeFromSpec (spec, boiler, boilerRef, input) where
 
 import Control.Monad (forM_, void)
 import Data.Bifunctor (first)
@@ -233,8 +233,8 @@ roundTripSpec = describe "the processes once taken over" $ do
             void (built =<< createDatabase manager "copy" ["background", "model"])
             holding <- ldDatabase <$> loadedAs manager "copy"
             let ids = boilerRef "gas" "IN" :| [boilerRef "oil" "TR"]
-                origin = Origin{orHolding = (DatabaseName "copy", holding), orSource = Just (DatabaseName "model", source), orUnits = fixtureUnits}
-            proposal <- told' (proposed origin (NE.map processRefText ids))
+                places = Places{plHolding = Loaded (DatabaseName "copy") holding, plSource = Just (Loaded (DatabaseName "model") source), plUnits = fixtureUnits}
+            proposal <- told' (proposed places (NE.map processRefText ids))
             prTakeOver proposal `shouldBe` []
             _ <- built . first refusalMessage =<< writeRecipes manager "copy" noOrigin RecipesSent{stStated = nothingStated, stAsked = accepting proposal}
             copied <- ldDatabase <$> loadedAs manager "copy"
@@ -248,7 +248,7 @@ roundTripSpec = describe "the processes once taken over" $ do
             _ <- built . first refusalMessage =<< writeActivities manager "copy" noOrigin nothingStated CreateActivities [boiler "gas" "IN" [input farm 1]]
             source <- ldDatabase <$> loadedAs manager "copy"
             holding <- heldModel manager
-            proposal <- told' (proposed Origin{orHolding = (DatabaseName "model", holding), orSource = Just (DatabaseName "copy", source), orUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
+            proposal <- told' (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Just (Loaded (DatabaseName "copy") source), plUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
             void (built =<< unloadDatabase manager "copy")
             void (sending manager (accepting proposal))
             after <- heldModel manager
@@ -342,7 +342,7 @@ asking :: DatabaseManager -> [ProcessRef] -> IO (Either (NonEmpty Text) Proposal
 asking manager refs = do
     holding <- heldModel manager
     ids <- maybe (fail "no process") pure (NE.nonEmpty (map processRefText refs))
-    pure (proposed Origin{orHolding = (DatabaseName "model", holding), orSource = Nothing, orUnits = fixtureUnits} ids)
+    pure (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Nothing, plUnits = fixtureUnits} ids)
 
 whys :: DatabaseManager -> [ProcessRef] -> IO [Text]
 whys manager refs = either NE.toList (const []) <$> asking manager refs

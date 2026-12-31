@@ -184,7 +184,7 @@ spec = describe "RecipeRebuild" $ do
             atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\config -> config{dcLicence = counting, dcRelease = Just (Release "release" "1" Nothing)}) "background")
             acceptTerms manager (Just "reader") (termsAsked [("background", counting)])
             usage <- newUsageLog
-            callMcp manager usage (Just "reader") "get_activity" [("database", "model"), ("process_id", processRefText farmRef)]
+            callMcp manager usage (Just "reader") "get_activity" [("database", "model"), ("process_id", String (processRefText farmRef))]
             map ulProcess . upLines <$> readUsage usage 0 `shouldReturn` [ProcessKey (processRefText farmRef)]
 
         it "can be the supplier of a process written by hand" $ withModel $ \manager -> do
