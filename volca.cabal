@@ -107,8 +107,10 @@ library
                      , Database.RelinkMapping
                      , Database.Recipe
                      , Database.RecipeFile
+                     , Database.RecipeFrom
                      , Database.RecipeSaid
                      , Database.RecipeWrite
+                     , Database.Takes
                      , RecipeTrial
                      , Database.MatrixBuild
                      , Database.Patch
@@ -499,6 +501,7 @@ test-suite lca-tests
                      , OlcaPackageFixture
                      , RecipeFixture
                      , RecipeFileSpec
+                     , RecipeFromSpec
                      , RecipeSaidSpec
                      , RecipeSpec
                      , RecipeRebuildSpec

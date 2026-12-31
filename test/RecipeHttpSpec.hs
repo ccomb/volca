@@ -27,6 +27,7 @@ import API.Types (ReachedKind (..), RecipeLineAPI (..), SheetLineAPI (..), Sheet
 import ActivityWriteHandlerSpec (sent, sentAsking)
 import App.Env (AppEnv (..))
 import Config (DatabaseConfig (..), HostingConfig (..))
+import Database.Author (AuthoredActivity (..))
 import Database.Edit (copyDatabase)
 import Database.Manager (DatabaseManager (..))
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), reservedHeader)
@@ -35,7 +36,9 @@ import LicenceEnforcementSpec (detailKept)
 import Method.Types (Method (..))
 import ReadOnlySpec (hosting, isToolError, toolText)
 import RecipeFixture
+import RecipeFromSpec (boiler, boilerRef, input)
 import RecipeScoresSpec (apart, counted, warming)
+import RecipeTransferSpec (handWritten)
 import Types (ProcessRef, processRefText)
 import Usage (anonymous)
 
@@ -119,6 +122,24 @@ spec = describe "a process model over HTTP" $ do
             textAfter manager itsOwn "chain.csv" `shouldReturn` M.lookup "chain.csv" (changed "chain.csv" "180,0,30" "180,0,60" chainFiles)
             textAfter manager forAll "ginning.toml" `shouldReturn` M.lookup "ginning.toml" (changed "ginning.toml" "\"haul_ginning * fibre_share / fibre\"" "0.2" chainFiles)
             textAfter manager apartOne "ginning.toml" `shouldReturn` ((<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lorry\"\nreplace = { amount = 0.5 }\nreason = \"The gin is on the farm\"\n") <$> M.lookup "ginning.toml" chainFiles)
+
+    it "makes a family of processes already written, whose files and moves are a trial that changes nothing" $
+        withCounted $ \manager -> do
+            handWritten manager [boiler "gas" "IN" [input heatRef 3], (boiler "oil" "TR" [input heatRef 4]){aaDescription = ["Measured."]}]
+            before <- history manager
+            let ids = map processRefText [boilerRef "gas" "IN", boilerRef "oil" "TR"]
+            (status, answer) <- from manager ["processIds" .= ids]
+            (status, KM.lookup "takeOver" =<< decode answer, KM.lookup "unstated" =<< decode answer)
+                `shouldBe` (200, Just (toJSON ids), Just (toJSON (M.fromList [(last ids, ["the description" :: Text])])))
+            told <- calling manager Nothing "propose_recipes" ["process_ids" .= ids]
+            Just told `shouldBe` decode answer
+            let sentBack = [(key, value) | (key, value) <- KM.toList told, key `elem` ["files", "takeOver"]]
+            (_, trial) <- trying manager (("collection" .= ("counted" :: Text)) : sentBack)
+            (KM.lookup "processes" =<< decode trial, KM.lookup "refusals" =<< decode trial) `shouldBe` (Just (toJSON ([] :: [Value])), Just (toJSON ([] :: [Value])))
+            history manager `shouldReturn` before
+            fst <$> from manager ["processIds" .= ([] :: [Text])] `shouldReturn` 400
+            (absent, why) <- from manager ["processIds" .= ids, "otherDatabase" .= ("elsewhere" :: Text)]
+            (absent, "elsewhere" `T.isInfixOf` body why) `shouldBe` (404, True)
 
     it "offers the nearest processes for a supplier that no process answers" $
         withEmptyModel $ \manager -> do
@@ -446,6 +467,9 @@ spec = describe "a process model over HTTP" $ do
 
     sheeting :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
     sheeting manager = sent (envOf manager) "POST" ["model", "recipes", "sheet"] . object
+
+    from :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
+    from manager = sent (envOf manager) "POST" ["model", "recipes", "from"] . object
 
     field' :: (FromJSON a) => KM.Key -> KM.KeyMap Value -> Maybe a
     field' name one = KM.lookup name one >>= parseMaybe parseJSON

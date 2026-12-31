@@ -4283,6 +4283,36 @@ class Client:
             body["recipe"] = recipe
         return self._call("get_recipe_sheet", body=body, db_name=self._db(db_name))
 
+    def propose_recipes(
+        self,
+        process_ids: Sequence[str],
+        *,
+        other_database: str | None = None,
+        db_name: str | None = None,
+    ) -> dict:
+        """The files of a process model that makes processes already written,
+        each as it is::
+
+            family = client.propose_recipes([north, south])
+            client.write_recipes(family["files"], take_over=family["takeOver"])
+
+        What the processes share is written once, and the rest in a row for
+        each; a row added to that table is one process more. They make one
+        same amount of product. They were written in this database, or are in
+        ``other_database``, where they stay as they are.
+
+        ``files`` holds each file as what it says, which
+        :meth:`get_recipe_sheet`, :meth:`try_recipes` and
+        :meth:`write_recipes` take. ``unstated`` names, by process, what it
+        states that the files do not. Nothing is written. Needs wire revision
+        170.
+        """
+        self._require_wire(170, "propose_recipes", engine_hint="0.22.0")
+        body: dict[str, Any] = {"processIds": list(process_ids)}
+        if other_database is not None:
+            body["otherDatabase"] = other_database
+        return self._call("propose_recipes", body=body, db_name=self._db(db_name))
+
     def write_recipes(
         self,
         files: Mapping[str, str | Mapping[str, Any] | None],

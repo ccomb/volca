@@ -296,6 +296,22 @@ def test_scenarios_need_revision_75(mocked_client):
     session.put.assert_not_called()
 
 
+def test_propose_recipes_names_the_processes_and_their_database(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 170
+    answer = {"files": {}, "takeOver": ["a_b"], "unstated": {}}
+    session.post.return_value = make_response(answer)
+    assert client.propose_recipes(["a_b"]) == answer
+    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/recipes/from"
+    assert session.post.call_args[1]["json"] == {"processIds": ["a_b"]}
+    client.propose_recipes(["a_b"], other_database="other")
+    assert session.post.call_args[1]["json"] == {"processIds": ["a_b"], "otherDatabase": "other"}
+    client._server_wire = 169
+    with pytest.raises(VolcaError, match="wire revision >= 170"):
+        client.propose_recipes(["a_b"])
+
+
 def test_get_recipe_sheet_sends_nothing_for_the_model_as_it_is(mocked_client, make_response):
     client, session = mocked_client
     client._checked = True

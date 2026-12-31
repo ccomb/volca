@@ -9,7 +9,7 @@ It speaks two eras of the protocol on the same address. A client of the
 request; an older client opens with @initialize@ and is answered as 2025-03-26.
 POST carries every request; anything else is refused with 405.
 -}
-module API.MCP (mcpApp, mcpCountsAsActivity, WhileWorking, toolDefinitions, callTool, handleInitialize, webUrlBase, RpcRequest (..), RequestId (..), noRequestId, Era (..), Rejection (..), classify, sameOrigin, modernVersion, askingOf, TermsOutcome (..), Refusal (..), termsStep, toolAnswered, CallShape (..), Place (..), LineRole (..), Missing (..), AmountsOutcome (..), missingAmounts, fillAmounts, amountsStep, placeKey) where
+module API.MCP (mcpApp, mcpCountsAsActivity, WhileWorking, toolDefinitions, callTool, handleInitialize, webUrlBase, RpcRequest (..), RequestId (..), noRequestId, Era (..), Rejection (..), classify, sameOrigin, modernVersion, askingOf, TermsOutcome (..), Refusal (..), termsStep, toolAnswered, toolUses, CallShape (..), Place (..), LineRole (..), Missing (..), AmountsOutcome (..), missingAmounts, fillAmounts, amountsStep, placeKey) where
 
 import Control.Concurrent.STM (readTVarIO)
 import Data.Aeson
@@ -66,7 +66,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, askedSheet, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, askedFrom, askedSheet, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses, briefTrial)
 import API.MCP.CategoryName (categoryNamed)
@@ -75,7 +75,7 @@ import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHint
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, databaseNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, namesScoringTotal, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
-import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), MadeInput (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ProcessChange (..), ProductInput (..), ProductsInput (..), RecipesSheetRequest (..), RecipesTryRequest (..), ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, madeOne, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toFactorEdit, toFlowEdits, toParameterEdits, toProcessChangeTyped, toScoringEdit)
+import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), MadeInput (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ProcessChange (..), ProductInput (..), ProductsInput (..), RecipesFromRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, madeOne, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toFactorEdit, toFlowEdits, toParameterEdits, toProcessChangeTyped, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
 import Control.Monad (forM, forM_, join, mfilter, void, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
@@ -1076,10 +1076,10 @@ toolUses name args = do
     kind <- maybe [] pure (R.resourceUsage resource)
     (dbKey, pidKey) <-
         [ ("database", "process_id")
-        , ("database", "process_ids")
+        , (if resource == R.ProposeRecipes then other else "database", "process_ids")
         , ("database_a", "process_id_a")
         , ("database_b", "process_id_b")
-        , (if KM.member "other_database" args then "other_database" else "database", "other_process_id")
+        , (other, "other_process_id")
         ]
     String dbName <- maybe [] pure (KM.lookup dbKey args)
     pid <- case KM.lookup pidKey args of
@@ -1087,6 +1087,11 @@ toolUses name args = do
         Just (Array ps) -> [p | String p <- V.toList ps]
         _ -> []
     pure (Use kind dbName (ProcessKey pid))
+  where
+    other :: Key
+    other = case KM.lookup "other_database" args of
+        Just (String _) -> "other_database"
+        _ -> "database"
 
 parseCallParams :: Value -> Maybe (Text, KeyMap Value)
 parseCallParams (Object o) = do
@@ -1801,6 +1806,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.GetRecipeLines -> withDb dbManager rid args $ callGetRecipeLines dbManager rid args
     R.TryRecipes -> callTryRecipes dbManager mHosting rid args
     R.GetRecipeSheet -> callGetRecipeSheet dbManager rid args
+    R.ProposeRecipes -> callProposeRecipes dbManager rid args
     R.WriteRecipes -> callWriteRecipes dbManager origin mBaseUrl rid args
     R.ListScenarios -> callScenarios dbManager rid args (\_ -> pure ())
     R.SaveScenario -> callScenarios dbManager rid args $ \dbName -> do
@@ -3426,6 +3432,14 @@ callGetRecipeSheet dbManager rid args = runTool rid $ do
     keep <- except (parseArrayArg "keep" Nothing args)
     recipe <- except (optionalText "recipe" args)
     told <- ExceptT (first refusalMessage <$> askedSheet dbManager dbName RecipesSheetRequest{rsqFiles = files, rsqTakeOver = Just takeOver, rsqKeep = Just keep, rsqRecipe = recipe})
+    return $ toolSuccessJson rid (toJSON told)
+
+callProposeRecipes :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
+callProposeRecipes dbManager rid args = runTool rid $ do
+    dbName <- except (requireText "database" args)
+    ids <- except (maybe (Left "process_ids names no process") Right . NE.nonEmpty =<< parseArrayArg "process_ids" Nothing args)
+    other <- except (optionalText "other_database" args)
+    told <- ExceptT (first refusalMessage <$> askedFrom dbManager dbName RecipesFromRequest{rfqProcessIds = ids, rfqOtherDatabase = other})
     return $ toolSuccessJson rid (toJSON told)
 
 -- | The files of a process model a tool was given.

@@ -4,7 +4,7 @@
 {- | Processes that change sides: written by hand, then made by a process model,
 and made by one, then left as if written by hand.
 -}
-module RecipeTransferSpec (spec) where
+module RecipeTransferSpec (spec, handWritten, sending, trying) where
 
 import Control.Monad (forM_, void)
 import Data.Aeson (Value, decodeStrict, eitherDecodeStrict, parseJSON, toJSON)

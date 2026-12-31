@@ -14,6 +14,7 @@ import Data.Aeson (Object, Value (..), toJSON)
 import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Foldable (toList)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as S
@@ -22,10 +23,10 @@ import qualified Data.Text as T
 import Servant (errHTTPCode, runHandler)
 import Test.Hspec
 
-import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, sheetOfRecipesHandler, writeRecipesHandler)
+import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, recipesFromHandler, sheetOfRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
 import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFormulaCheck, tryRecipesH)
-import API.Types (FormulaCheckRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
+import API.Types (FormulaCheckRequest (..), RecipesFromRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Database.Manager (DatabaseManager, addDatabase)
@@ -140,8 +141,8 @@ spec = do
 
         it "refuses to read or write the process model, both giving its files" $ do
             manager <- managerUnder inventoryKept
-            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" [], callOn manager "get_recipe_sheet" [("files", Object mempty)]]
-            map errorText replies `shouldBe` replicate 4 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
+            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" [], callOn manager "get_recipe_sheet" [("files", Object mempty)], callOn manager "propose_recipes" [("process_ids", toJSON [productD])]]
+            map errorText replies `shouldBe` replicate 5 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
 
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept
@@ -199,6 +200,14 @@ spec = do
             statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing Nothing Nothing)) `shouldReturn` Just 403
             statusOf manager (tryRecipesH "sample" (RecipesTryRequest M.empty Nothing Nothing collectionName)) `shouldReturn` Just 403
             statusOf manager (sheetOfRecipesHandler "sample" (RecipesSheetRequest M.empty Nothing Nothing Nothing)) `shouldReturn` Just 403
+            statusOf manager (recipesFromHandler "sample" (RecipesFromRequest (NE.singleton productD) Nothing)) `shouldReturn` Just 403
+
+        it "refuses a family made of the processes of another database that keeps its inventory" $ do
+            manager <- managerUnder LicenceUnstated
+            addDatabase manager sampleConfig{dcName = "kept", dcLicence = inventoryKept}
+            statusOf manager (recipesFromHandler "sample" (RecipesFromRequest (NE.singleton productD) (Just "kept"))) `shouldReturn` Just 403
+            reply <- callOn manager "propose_recipes" [("process_ids", toJSON [productD]), ("other_database", String "kept")]
+            errorText reply `shouldBe` Just "The licence of kept keeps the amounts of its exchanges to itself."
 
         it "refuses a comparison whose other database keeps its inventory" $ do
             manager <- managerUnder LicenceUnstated

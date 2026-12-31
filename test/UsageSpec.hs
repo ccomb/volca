@@ -11,7 +11,9 @@ buys from the dependency, so a computation on the root reads both.
 module UsageSpec (spec, callMcp, counting) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
-import Data.Aeson (encode, object, (.=))
+import Control.Monad (void)
+import Data.Aeson (Value (..), encode, object, toJSON, (.=))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
@@ -21,20 +23,24 @@ import Data.Text (Text)
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock (UTCTime (..))
+import Data.UUID (UUID)
 import Network.Wai (defaultRequest, requestHeaders, requestMethod, setRequestBodyChunks)
 import Network.Wai.Internal (ResponseReceived (..))
 import Servant (errHTTPCode, runHandler)
 import Test.Hspec
 
-import API.MCP (Era (..), mcpApp, modernVersion)
+import API.DatabaseHandlers (recipesFromHandler)
+import API.MCP (Era (..), mcpApp, modernVersion, toolUses)
 import qualified API.Resources as R
 import API.Routes (getActivityComparison, getActivityInventory)
+import API.Types (RecipesFromRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Data.JournalFile (Author (..))
 import qualified Database.Manager as DM
-import DependencyLicenceSpec (dependency, managerOn, root, rootPid)
-import Types (Acceptance (..), Attribution (..), CountedRelease (..), Disclosure (..), Licence (..), OwnLicence (..), Release (..), UsageCount (..), processIdToText, termsAsked)
+import DependencyLicenceSpec (dependency, managerOn, referenceOf, root, rootPid)
+import SubstanceRegistry (Cas (..))
+import Types (Acceptance (..), Attribution (..), CountedRelease (..), Database (..), Disclosure (..), Exchange (..), Licence (..), OwnLicence (..), Release (..), TechnosphereFlow (..), UsageCount (..), processIdToText, termsAsked)
 import Usage
 
 ecoinvent :: Release
@@ -68,9 +74,12 @@ managerDeclaring = managerUnder counting
 -- | Both databases loaded, the dependency declaring the release given under that licence.
 managerUnder :: Licence -> Maybe Release -> IO DM.DatabaseManager
 managerUnder licence release = do
-    manager <- managerOn root dependency licence
+    manager <- managerOn root dependency{dbTechFlows = M.singleton made (TechnosphereFlow made "steam" (techUnitId (referenceOf 1)) M.empty CasAbsent Nothing)} licence
     atomically $ modifyTVar' (DM.dmAvailableDbs manager) (M.adjust (\c -> c{dcRelease = release}) "dep")
     pure manager
+  where
+    made :: UUID
+    made = techFlowId (referenceOf 1)
 
 runLogged :: DM.DatabaseManager -> UsageLog -> Maybe Text -> AppM a -> IO (Either Int a)
 runLogged manager lg reader handler = either (Left . errHTTPCode) Right <$> runHandler (runApp env handler)
@@ -90,11 +99,11 @@ runLogged manager lg reader handler = either (Left . errHTTPCode) Right <$> runH
             }
 
 -- | One tools/call on @\/mcp@ from a client of the old era, with the headers given.
-callMcp :: DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Text)] -> IO ()
+callMcp :: DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Value)] -> IO ()
 callMcp = callMcpIn Legacy
 
 -- | One tools/call on @\/mcp@ from a client of the given era.
-callMcpIn :: Era -> DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Text)] -> IO ()
+callMcpIn :: Era -> DM.DatabaseManager -> UsageLog -> Maybe Text -> Text -> [(Text, Value)] -> IO ()
 callMcpIn era manager lg reader tool args = do
     app <- mcpApp manager [] [] False Nothing Nothing id (Just lg)
     let meta = case era of
@@ -180,6 +189,25 @@ spec = do
             map (\l -> (ulKind l, ulDatabase l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Comparing, "dep"), (Comparing, "root")]
 
+        it "counts the processes a family is made of in the database they are read from, by the route as by the tool" $ do
+            manager <- managerDeclaring (Just ecoinvent)
+            let supplied = processIdToText dependency 0
+                counts act = do
+                    lg <- newUsageLog
+                    () <- act lg
+                    map (\l -> (ulKind l, ulDatabase l, ulProcess l)) . upLines <$> readUsage lg 0
+            DM.acceptTerms manager (Just "account-7") (termsAsked [("dep", counting)])
+            counts (\lg -> void (runLogged manager lg Nothing (recipesFromHandler "root" (RecipesFromRequest (NE.singleton supplied) (Just "dep")))))
+                `shouldReturn` [(Reading, "dep", ProcessKey supplied)]
+            counts (\lg -> callMcp manager lg (Just "account-7") "propose_recipes" [("database", "root"), ("other_database", "dep"), ("process_ids", toJSON [supplied])])
+                `shouldReturn` [(Reading, "dep", ProcessKey supplied)]
+
+        it "counts the processes of a call where the tool reads them, whatever else the call names" $ do
+            let told tool other = [(useKind use, useDatabase use) | use <- toolUses tool (KM.fromList [("database", "root"), ("other_database", other), ("process_ids", toJSON [rootPid])])]
+            told "propose_recipes" Null `shouldBe` [(Reading, "root")]
+            told "propose_recipes" "dep" `shouldBe` [(Reading, "dep")]
+            told "score_activities" "dep" `shouldBe` [(Scoring, "root")]
+
         it "reads a copy's amounts as its source's release" $ do
             manager <- managerDeclaring Nothing
             atomically $
@@ -200,7 +228,7 @@ spec = do
             lg <- newUsageLog
             -- Terms that count are accepted first, as the reader would through accept_terms.
             DM.acceptTerms manager (Just "account-7") (termsAsked [("dep", counting)])
-            callMcp manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", rootPid)]
+            callMcp manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", String rootPid)]
             map (\l -> (ulKind l, ulProcess l, ulHeldAs l, ulReader l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Inventorying, ProcessKey rootPid, Just rootNaming, Just "account-7")]
 
@@ -208,7 +236,7 @@ spec = do
             manager <- managerDeclaring (Just ecoinvent)
             lg <- newUsageLog
             DM.acceptTerms manager (Just "account-7") (termsAsked [("dep", counting)])
-            callMcpIn Modern manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", rootPid)]
+            callMcpIn Modern manager lg (Just "account-7") "get_inventory" [("database", "root"), ("process_id", String rootPid)]
             map (\l -> (ulKind l, ulProcess l, ulReader l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Inventorying, ProcessKey rootPid, Just "account-7")]
 
