@@ -3,6 +3,7 @@
 -- | What the files of a process model say, and what is refused in them.
 module RecipeFileSpec (spec) where
 
+import Control.Exception (evaluate)
 import Control.Monad (unless)
 import Data.Either (isLeft)
 import Data.Foldable (for_)
@@ -12,6 +13,7 @@ import qualified Data.Map.Strict as M
 import Data.Store (PeekException, decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
+import System.Timeout (timeout)
 import Test.Hspec
 
 import Database.RecipeFile
@@ -135,6 +137,43 @@ recipes = describe "RecipeFile recipes" $ do
     for_ refused $ \(files, why) ->
         it ("refuses " <> T.unpack why) $ unless (any (why `T.isPrefixOf`) (faults files)) (faults files `shouldContain` [why])
 
+    describe "an exception" $ do
+        it "changes what it says of a line, for its variant alone" $ do
+            recipe <- ginningWith ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"]
+            before <- ginningWith []
+            let (kept, changed') = (lineNamed "electricity" "IN organic" before, lineNamed "electricity" "IN organic" recipe)
+            fmap rlTarget changed' `shouldBe` Just (Buys AsInput (FromSupplier (ByKey "grid_tr")))
+            (rlAmount <$> changed', rlUnit <$> changed') `shouldBe` (rlAmount <$> kept, rlUnit <$> kept)
+            map vlLine (linesFor recipe "TR conventional") `shouldBe` rcLines before
+
+        it "takes a line out, and adds one, for its variant alone" $ do
+            removed <- ginningWith ["line = \"lpg\"", "remove = true"]
+            map (rlName . vlLine) (linesFor removed "IN organic") `shouldBe` ["seed_cotton", "electricity", "lorry"]
+            added <- ginningWith ["line = \"train\"", "add = { kind = \"input\", supplier = \"lorry\", amount = \"0.02 * fibre_share\", unit = \"t*km\" }"]
+            map (rlName . vlLine) (linesFor added "IN organic") `shouldBe` ["seed_cotton", "electricity", "lpg", "lorry", "train"]
+            map (rlName . vlLine) (linesFor added "TR conventional") `shouldBe` ["seed_cotton", "electricity", "lpg", "lorry"]
+
+        it "is given with the line it made, and with its reason" $ do
+            recipe <- ginningWith ["line = \"electricity\"", "replace = { amount = 2 }"]
+            [(rlName line, cellReasonText (exReason why)) | VariantLine line (ReplacedBy _ why) <- linesFor recipe "IN organic"] `shouldBe` [("electricity", "Told by the mill")]
+
+        it "can be made to several lines of one variant, and to one line of several" $
+            faults (excepting "ginning.toml" "IN organic" ["line = \"lpg\"", "remove = true"] (excepting "ginning.toml" "TR conventional" ["line = \"lpg\"", "remove = true"] (excepting "ginning.toml" "IN organic" ["line = \"lorry\"", "remove = true"] chainFiles)))
+                `shouldBe` []
+
+        it "is not blamed for what is wrong in the line it changes" $
+            faults (misspelt (except ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"])) `shouldBe` faults (misspelt chainFiles)
+
+        it "is told with the line it changes when both name what does not exist" $
+            faults (misspelt (except ["line = \"electricity\"", "replace = { amount = \"elec_gining / 3.6\" }"]))
+                `shouldMatchList` ["ginning.toml, line electricity: no column and no computed value is named elec_gining", "ginning.toml, exception IN organic, electricity: no column and no computed value is named elec_gining"]
+
+        for_ refusedExceptions $ \(files, why) ->
+            it ("is refused: " <> T.unpack why) $ faults files `shouldBe` [why]
+
+    it "reads at once computed values that each name the next one twice, under a check with an accepted value" $
+        timeout 5000000 (evaluate (length (faults doubling))) `shouldReturn` Just 1
+
     it "begins the refusal of a text that is not TOML with its file" $
         faults (M.insert "farm.toml" "name = \n" chainFiles) `shouldSatisfy` any ("farm.toml: " `T.isPrefixOf`)
   where
@@ -143,6 +182,71 @@ recipes = describe "RecipeFile recipes" $ do
 
     faults :: M.Map FileName Text -> [Text]
     faults = either NE.toList (const []) . readBook
+
+    -- The recipe of the ginning, with one exception for its first variant.
+    ginningWith :: [Text] -> IO Recipe
+    ginningWith said = do
+        book <- reading (if null said then chainFiles else excepting "ginning.toml" "IN organic" said chainFiles)
+        maybe (fail "no ginning") pure (M.lookup "ginning" (shRecipes (bookSheets book)))
+
+    lineNamed :: LineName -> RowKey -> Recipe -> Maybe RecipeLine
+    lineNamed name variant recipe = lookup name [(rlName line, line) | line <- map vlLine (linesFor recipe variant)]
+
+    misspelt :: M.Map FileName Text -> M.Map FileName Text
+    misspelt = changed "ginning.toml" "elec_ginning" "elec_gining"
+
+    except :: [Text] -> M.Map FileName Text
+    except said = excepting "ginning.toml" "IN organic" said chainFiles
+
+    mass :: M.Map FileName Text
+    mass = ginning "[[inputs]]\nline   = \"seed_cotton\"" "[[checks]]\ncheck = \"mass\"\nname = \"Mass\"\nleft = \"fibre\"\nright = \"seed\"\nwithin = 1000\n\n[[inputs]]\nline   = \"seed_cotton\""
+
+    refusedExceptions :: [(M.Map FileName Text, Text)]
+    refusedExceptions =
+        [ (changed "ginning.toml" "left = \"fibre\"" "left = 1000" (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 1000"] mass), "ginning.toml, exception IN organic, mass: the left side of this check reads no column, so that an accepted value would always pass: turn its two sides round")
+        , (computing "bale = 1000" (changed "ginning.toml" "left = \"fibre\"" "left = \"bale\"" (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 1000"] mass)), "ginning.toml, exception IN organic, mass: the left side of this check reads no column, so that an accepted value would always pass: turn its two sides round")
+        , (M.adjust (<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lpg\"\nremove = true\n") "ginning.toml" chainFiles, "ginning.toml, exception IN organic, lpg: reason is missing")
+        , (M.adjust (<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lpg\"\nremove = true\nreason = \" \"\n") "ginning.toml" chainFiles, "ginning.toml, exception IN organic, lpg: reason is empty")
+        , (M.adjust (<> "\n[[exceptions]]\nline = \"lpg\"\nremove = true\nreason = \"why\"\n") "ginning.toml" chainFiles, "ginning.toml, exceptions 1: variant is missing")
+        , (except ["line = \"lpg\""], "ginning.toml, exception IN organic, lpg: says neither replace, remove, add nor accept")
+        , (except ["line = \"lpg\"", "remove = true", "replace = { amount = 1 }"], "ginning.toml, exception IN organic, lpg: says replace and remove: an exception does one thing")
+        , (except ["line = \"lpg\"", "remove = false"], "ginning.toml, exception IN organic, lpg: remove is not true")
+        , (except ["line = \"lpg\"", "replace = {}"], "ginning.toml, exception IN organic, lpg: replace says nothing: give supplier, flow, amount or unit")
+        , (except ["line = \"lpg\"", "replace = { suplier = \"lorry\" }"], "ginning.toml, exception IN organic, lpg: unknown key suplier")
+        , (except ["line = \"lpg\"", "replace = { flow = \"n2o\" }"], "ginning.toml, exception IN organic, lpg: this line takes a supplier, not a flow")
+        , (excepting "farm.toml" "IN organic" ["line = \"n2o\"", "replace = { supplier = \"urea\" }"] chainFiles, "farm.toml, exception IN organic, n2o: this line takes a flow, not a supplier")
+        , (except ["line = \"lpg\"", "replace = { supplier = \"wood\" }"], "ginning.toml, exception IN organic, lpg: supplier is wood, which suppliers.csv does not hold")
+        , (excepting "farm.toml" "IN organic" ["line = \"n2o\"", "replace = { flow = \"no2\" }"] chainFiles, "farm.toml, exception IN organic, n2o: flow is no2, which flows.csv does not hold")
+        , (except ["line = \"lpg\"", "replace = { amount = \"fibr\" }"], "ginning.toml, exception IN organic, lpg: no column and no computed value is named fibr")
+        , (except ["line = \"gas\"", "remove = true"], "ginning.toml, exception IN organic, gas: no line is named gas")
+        , (changed "ginning.toml" "line     = \"lpg\"" "line     = \"gas\"" (except ["line = \"lpg\"", "replace = { amount = 1 }"]), "ginning.toml, exception IN organic, lpg: no line is named lpg")
+        , (excepting "farm.toml" "IN organic" ["line = \"fertilisers\"", "remove = true"] chainFiles, "farm.toml, exception IN organic, fertilisers: this line is repeated over fertiliser_use.csv: say the difference in its rows")
+        , (excepting "ginning.toml" "FR" ["line = \"lpg\"", "remove = true"] chainFiles, "ginning.toml, exception FR, lpg: chain.csv has no row FR")
+        , (except ["line = \"lpg\"", "add = { kind = \"input\", supplier = \"urea\", amount = 1, unit = \"kg\" }"], "ginning.toml, exception IN organic, lpg: the recipe has a line of this name")
+        , (except ["line = \"tea\"", "add = { supplier = \"urea\", amount = 1, unit = \"kg\" }"], "ginning.toml, exception IN organic, tea: kind is missing")
+        , (except ["line = \"tea\"", "add = { kind = \"inputs\", supplier = \"urea\", amount = 1, unit = \"kg\" }"], "ginning.toml, exception IN organic, tea: kind is inputs: write input, waste, emission or resource")
+        , (except ["line = \"tea\"", "add = { kind = \"input\", supplier = \"urea\", unit = \"kg\" }"], "ginning.toml, exception IN organic, tea: amount is missing")
+        , (except ["line = \"tea\"", "add = { kind = \"input\", supplier = \"urea\", amount = 1 }"], "ginning.toml, exception IN organic, tea: unit is missing")
+        , (except ["line = \"tea\"", "add = { kind = \"emission\", flow = \"n2o\", supplier = \"urea\", amount = 1, unit = \"kg\" }"], "ginning.toml, exception IN organic, tea: unknown key supplier")
+        , (excepting "ginning.toml" "IN organic" ["line = \"lpg\"", "remove = true"] (except ["line = \"lpg\"", "replace = { amount = 1 }"]), "ginning.toml: two exceptions are made for IN organic to the line lpg")
+        , (except ["check = \"mass\"", "accept = 340"], "ginning.toml, exception IN organic, mass: no check is named mass")
+        , (excepting "ginning.toml" "IN organic" ["line = \"lpg\"", "accept = 340"] mass, "ginning.toml, exception IN organic, lpg: check is missing")
+        , (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "remove = true"] mass, "ginning.toml, exception IN organic, mass: line is missing")
+        , (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "line = \"lpg\"", "accept = 340"] mass, "ginning.toml, exception IN organic, lpg: names both a line and a check")
+        , (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 340"] (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 341"] mass), "ginning.toml: two exceptions are made for IN organic to the check mass")
+        ]
+
+    -- Followed at each mention, the last of these values would be read some 10^12 times.
+    doubling :: M.Map FileName Text
+    doubling =
+        computing (T.unlines (["bale = \"b1 + b1\""] <> ["b" <> number n <> " = \"b" <> number (n + 1) <> " + b" <> number (n + 1) <> "\"" | n <- [1 .. 39]] <> ["b40 = 1000"])) $
+            changed "ginning.toml" "left = \"fibre\"" "left = \"bale\"" (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 1000"] mass)
+
+    number :: Int -> Text
+    number = T.pack . show
+
+    computing :: Text -> M.Map FileName Text -> M.Map FileName Text
+    computing value = changed "ginning.toml" "[computed]" ("[computed]\n" <> value)
 
     farm, ginning :: Text -> Text -> M.Map FileName Text
     farm old new = changed "farm.toml" old new chainFiles
@@ -171,8 +275,7 @@ recipes = describe "RecipeFile recipes" $ do
 
     refused :: [(M.Map FileName Text, Text)]
     refused =
-        [ (M.adjust (<> "\n[[exceptions]]\nvariant = \"IN organic\"\n") "farm.toml" chainFiles, "farm.toml: exceptions are not read yet")
-        , (M.adjust ("title = \"Farm\"\n" <>) "farm.toml" chainFiles, "farm.toml: unknown key title")
+        [ (M.adjust ("title = \"Farm\"\n" <>) "farm.toml" chainFiles, "farm.toml: unknown key title")
         , (farm "name     = \"Seed cotton, at farm\"" "", "farm.toml: name is missing")
         , (farm "\"Seed cotton, at farm\"" "12", "farm.toml: name is not a text")
         , (farm "supplier = " "suplier = ", "farm.toml, line fertilisers: unknown key suplier")
@@ -235,6 +338,10 @@ judged = describe "RecipeFile judge" $ do
 
     it "says nothing of the names of the rows, whatever reads them" $
         judge' farmAlone `shouldReturn` []
+
+    it "counts the suppliers and the flows that an exception alone names" $
+        judge' (excepting "farm.toml" "IN organic" ["line = \"gas\"", "add = { kind = \"emission\", flow = \"co2\", amount = 1, unit = \"kg\" }"] (excepting "ginning.toml" "IN organic" ["line = \"lorry\"", "replace = { supplier = \"rail\" }"] (addedTo "flows.csv" "co2,Carbon dioxide,air,,kg,,,\n" (addedTo "suppliers.csv" "rail,background,rail transport,GLO,rail transport,t*km,,,\n" chainFiles))))
+            `shouldReturn` []
 
     for_ said $ \(files, words') ->
         it ("says that " <> T.unpack (T.intercalate " and " words')) $ judge' files `shouldReturn` words'

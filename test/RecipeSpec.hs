@@ -240,7 +240,56 @@ spec = describe "Recipe" $ do
             made <- generated chainFiles >>= readyOf farmIn
             commentOf (prActivity compostRef) made `shouldBe` Nothing
 
+    describe "an exception" $ do
+        it "buys from another supplier for its variant, the amount as in the recipe" $ do
+            made <- generated (except ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"])
+            amountsOf ginningIn made `shouldBeNear` [(prActivity farmRef, seedCotton), (prActivity gridTrRef, 180 * share / 340 / 3.6), (prActivity lorryRef, 30 * share / 340)]
+
+        it "leaves the other variants as they are" $ do
+            made <- generated (excepting "ginning.toml" "TR conventional" ["line = \"lpg\"", "remove = true"] chainFiles)
+            before <- generated chainFiles
+            amountsOf ginningIn made `shouldBe` amountsOf ginningIn before
+            blockedBy ginningTr made `shouldBe` []
+
+        it "that replaces an empty cell no longer blocks its variant" $ do
+            made <- generated (excepting "ginning.toml" "TR conventional" ["line = \"lpg\"", "replace = { amount = \"2 * fibre_share\", unit = \"kWh\" }"] chainFiles)
+            blockedBy ginningTr made `shouldBe` []
+            let shareTr = 400 * 1.70 / (400 * 1.70 + 550 * 0.30)
+            lookup (prActivity heatRef) (amountsOf ginningTr made) `shouldSatisfy` maybe False (\x -> abs (x - 2 * shareTr * 3.6) < 1e-9)
+
+        it "adds a line that reads what the recipe computes" $ do
+            made <- generated (except ["line = \"manure\"", "add = { kind = \"input\", supplier = \"compost\", amount = \"3 * fibre_share\", unit = \"kg\" }"])
+            filter ((== prActivity compostRef) . fst) (amountsOf ginningIn made) `shouldBeNear` [(prActivity compostRef, 3 * share)]
+            gnTwice made `shouldBe` []
+
+        it "that adds a line for what the variant already takes is told, with the line to correct" $ do
+            made <- generated (except ["line = \"rail\"", "add = { kind = \"input\", supplier = \"lorry\", amount = 1, unit = \"t*km\" }"])
+            gnTwice made `shouldBe` [Twice{twVariant = ginningIn, twAdded = "rail", twLine = "lorry"}]
+
+        it "is named, and not the line of the recipe, by what goes wrong in the line it makes" $ do
+            replaced <- generated (except ["line = \"lorry\"", "replace = { unit = \"kWh\" }"])
+            blockedBy ginningIn replaced `shouldBe` ["ginning.toml, exception IN organic, lorry: kWh does not convert to t*km, the unit of lorry"]
+            added <- generated (except ["line = \"manure\"", "add = { kind = \"input\", supplier = \"compost\", amount = 3, unit = \"MJ\" }"])
+            blockedBy ginningIn added `shouldBe` ["ginning.toml, exception IN organic, manure: MJ does not convert to kg, the unit of compost"]
+
+        it "is not named by what goes wrong in what it leaves as the recipe says" $ do
+            let inKwh = changed "ginning.toml" "unit     = \"t*km\"" "unit     = \"kWh\""
+            made <- generated (inKwh (except ["line = \"lorry\"", "replace = { amount = 2 }"]))
+            blockedBy ginningIn made `shouldBe` ["ginning.toml, line lorry: kWh does not convert to t*km, the unit of lorry"]
+            blockedBy ginningTr made `shouldContain` blockedBy ginningIn made
+
     describe "a check" $ do
+        it "passes on the value an exception accepts, and fails again once it moves away" $ do
+            let accepting value = excepting "farm.toml" "IN organic" ["check = \"mass\"", "accept = " <> value] (mass "fibre + seed" "60")
+            failed (accepting "900") `shouldReturn` []
+            failed (accepting "840") `shouldReturn` []
+            failed (accepting "839") `shouldReturn` [(farmIn, ["farm.toml, check mass: 900 where 839 is accepted, within 60"])]
+
+        it "whose other value is missing passes on the value an exception accepts" $ do
+            let files = changed "farm.toml" "right = 1000" "right = \"lpg_ginning\"" (mass "fibre + seed" "60")
+            failed files >>= (`shouldSatisfy` any ((== farmTr) . fst))
+            failed (excepting "farm.toml" "TR conventional" ["check = \"mass\"", "accept = 950"] files) >>= (`shouldSatisfy` all ((/= farmTr) . fst))
+
         it "fails for the variant whose two values are apart, and says both" $
             failed (mass "fibre + seed" "60") `shouldReturn` [(farmIn, ["farm.toml, check mass: 900 where 1000 is expected, within 60"])]
 
@@ -302,6 +351,10 @@ told one = (ucVariant one, ucLine one, why, ucUnit one)
         WrittenNone reason -> "none: " <> cellReasonText reason
         CountedElsewhere reason -> "elsewhere: " <> cellReasonText reason
         Cancelled -> "cancelled"
+
+-- | The files with one exception for the ginning of the first chain.
+except :: [Text] -> M.Map FileName Text
+except said = excepting "ginning.toml" "IN organic" said chainFiles
 
 farm :: Text -> Text -> M.Map FileName Text
 farm old new = changed "farm.toml" old new chainFiles

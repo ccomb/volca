@@ -3,6 +3,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : Database.Recipe
@@ -33,6 +34,7 @@ module Database.Recipe (
     generate,
     Generated (..),
     GeneratedProcess (..),
+    Twice (..),
     Uncounted (..),
     NotCounted (..),
     notCountedText,
@@ -292,7 +294,7 @@ values cannot be computed included. It protects the person, so only a write asks
 for it, never a rebuild nor a replay: a check cannot stop a database that exists.
 -}
 failedChecks :: RecipeBook -> Map Variant (NonEmpty Blocking)
-failedChecks book = M.mapMaybeWithKey (\variant (recipe, row) -> refused (traverse (passes (vrRecipe variant) (scopeOf model (vrRecipe variant) recipe row)) (rcChecks recipe))) (ixVariants model)
+failedChecks book = M.mapMaybeWithKey (\variant (recipe, row) -> refused (traverse (\check -> passes (vrRecipe variant) (scopeOf model (vrRecipe variant) recipe row) (acceptedFor recipe (vrKey variant) (ckKey check)) check) (rcChecks recipe))) (ixVariants model)
   where
     model :: Indexed
     model = indexed book
@@ -300,13 +302,17 @@ failedChecks book = M.mapMaybeWithKey (\variant (recipe, row) -> refused (traver
     refused :: Known a -> Maybe (NonEmpty Blocking)
     refused = either Just (const Nothing) . settled
 
-    passes :: RecipeName -> Scope -> Check -> Known ()
-    passes name scope check =
-        ((,) <$> value (ckLeft check) <*> value (ckRight check)) `andThen` \(left, right) ->
+    -- A value that an exception accepts stands in place of the right side, which is then not read.
+    passes :: RecipeName -> Scope -> Maybe Double -> Check -> Known ()
+    passes name scope accepted check =
+        ((,) <$> value (ckLeft check) <*> against) `andThen` \(left, (right, standing)) ->
             if abs (left - right) <= ckWithin check
                 then pure ()
-                else blocked (saidAt name ("check " <> ckKey check) (formatPlain left <> " where " <> formatPlain right <> " is expected, within " <> formatPlain (ckWithin check)))
+                else blocked (saidAt name ("check " <> ckKey check) (formatPlain left <> " where " <> formatPlain right <> " is " <> standing <> ", within " <> formatPlain (ckWithin check)))
       where
+        against :: Known (Double, Text)
+        against = maybe ((,"expected") <$> value (ckRight check)) (pure . (,"accepted")) accepted
+
         value :: FormulaOf RecipeLeaf -> Known Double
         value = fmap snd . sourced . valueOf model scope
 
@@ -369,9 +375,9 @@ meeting reached = case reWay reached of
 
 reach :: Context -> Scope -> LineTarget -> Sourced (Either NotCounted Reached)
 reach context scope = \case
-    Emits ref -> pointed FlowKey (flow Emission) ref
-    Draws ref -> pointed FlowKey (flow Resource) ref
-    Buys taken (FromCell ref) -> pointed SupplierKey (supplier taken) ref
+    Emits named -> reached FlowKey (flow Emission) named
+    Draws named -> reached FlowKey (flow Resource) named
+    Buys taken (FromSupplier named) -> reached SupplierKey (supplier taken) named
     Buys taken (FromRecipe recipe column) -> case column of
         Nothing -> Right <$> unsourced (making taken (Variant recipe (trName (atRow (scVariant scope)))))
         Just (ColumnName which) -> pointed RowKey (making taken . Variant recipe) (OwnColumn which)
@@ -379,6 +385,11 @@ reach context scope = \case
     Vocabulary{vcUnits = units, vcTech = techFlows, vcBio = bioFlows, vcWaste = wasteFlows} = cxVocabulary context
     model = cxModel context
     sheets = ixSheets model
+
+    reached :: (Text -> key) -> (key -> Known Reached) -> NamedRow key -> Sourced (Either NotCounted Reached)
+    reached key found = \case
+        InCell ref -> pointed key found ref
+        ByKey named -> Right <$> unsourced (found named)
 
     pointed :: (Text -> key) -> (key -> Known Reached) -> CellRef -> Sourced (Either NotCounted Reached)
     pointed key found ref =
@@ -397,7 +408,7 @@ reach context scope = \case
 
     supplier :: Taken -> SupplierKey -> Known Reached
     supplier taken key@(SupplierKey called) = case M.lookup key (shSuppliers sheets) of
-        Just (Made variant) -> (\reached -> reached{reNamedBy = Just key}) <$> making taken variant
+        Just (Made variant) -> (\made -> made{reNamedBy = Just key}) <$> making taken variant
         Just (Ordinary _ (Just found)) -> case productUnit taken (siProduct found) of
             Nothing -> failure (notHeld (Left key))
             Just unit -> Reached (Supplied taken (Recorded found)) (Just key) called <$> unitRow ("suppliers.csv, " <> called) unit
@@ -438,29 +449,32 @@ data Counted = Counted
     , coSources :: ![Text]
     }
 
-given :: Context -> RecipeName -> RecipeLine -> Scope -> Known Given
-given context recipe line scope =
+given :: Context -> RecipeName -> VariantLine -> Scope -> Known Given
+given context recipe written scope =
     ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> convertible) `andThen` \((sources, (reached, stated)), unit) ->
         Given line stated <$> traverse (counted sources stated unit) reached
   where
+    line :: RecipeLine
+    line = vlLine written
+
     units :: UnitTable
     units = vcUnits (cxVocabulary context)
 
-    said :: Text -> Text
-    said = let LineName name = rlName line in saidAt recipe ("line " <> name)
+    said :: (Eq part) => (RecipeLine -> part) -> Text -> Text
+    said part = saidAt recipe (writtenAt part written)
 
     amount :: Sourced Double
-    amount = finite (said "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
+    amount = finite (said rlAmount "the amount is not a finite number") (valueOf (cxModel context) scope (rlAmount line))
 
     -- The line is written in the unit of what it reaches, so the database need not record its own.
     convertible :: Known Text
     convertible
         | isKnownUnit (unitConfigOf units) (rlUnit line) = pure (rlUnit line)
-        | otherwise = snd <$> unitNamed units said (rlUnit line)
+        | otherwise = snd <$> unitNamed units (said rlUnit) (rlUnit line)
 
     counted :: [Text] -> Double -> Text -> Reached -> Known Counted
     counted sources stated unit reached = case inUnit unit (snd (reUnit reached)) stated of
-        Nothing -> blocked (said (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))
+        Nothing -> blocked (said (\one -> (rlUnit one, rlTarget one)) (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))
         Just amount' -> pure Counted{coReached = reached, coAmount = amount', coSources = sources}
 
     inUnit :: Text -> Text -> Double -> Maybe Double
@@ -477,7 +491,15 @@ data Generated = Generated
     , gnBlocked :: !(Map Variant (NonEmpty Blocking))
     , gnUncounted :: ![Uncounted]
     -- ^ What the lines of the processes leave out.
+    , gnTwice :: ![Twice]
     }
+
+-- | A line that an exception adds for what another line of its variant takes already: that one is the line to correct.
+data Twice = Twice
+    { twVariant :: !Variant
+    , twAdded, twLine :: !LineName
+    }
+    deriving (Eq, Show)
 
 data GeneratedProcess = GeneratedProcess
     { gpProcess :: !ProcessRef
@@ -499,6 +521,7 @@ data Worked = Worked
     { wkProcess :: !(Known GeneratedProcess)
     , wkBuysFrom :: ![Variant]
     , wkUncounted :: ![Uncounted]
+    , wkTwice :: ![Twice]
     }
 
 {- | The variants asked for, and no other. One that buys, for an amount other than
@@ -511,6 +534,7 @@ generate vocabulary book asked =
         { gnReady = ready
         , gnBlocked = stopped
         , gnUncounted = concatMap wkUncounted (M.elems (M.intersection worked ready))
+        , gnTwice = concatMap wkTwice (M.elems worked)
         }
   where
     worked :: Map Variant Worked
@@ -540,7 +564,7 @@ spread worked = foldl' settle M.empty (map flattenSCC (stronglyConnComp [(varian
 
 work :: Context -> Variant -> VariantAsked -> Worked
 work context variant asked = case M.lookup variant (ixVariants model) of
-    Nothing -> Worked{wkProcess = failure (noVariant variant), wkBuysFrom = [], wkUncounted = []}
+    Nothing -> Worked{wkProcess = failure (noVariant variant), wkBuysFrom = [], wkUncounted = [], wkTwice = []}
     Just (recipe, row) -> workedOut recipe row
   where
     model :: Indexed
@@ -561,6 +585,12 @@ work context variant asked = case M.lookup variant (ixVariants model) of
                     <*> traverse exchange [joined | one <- nubOrd (map (meeting . coReached) counted), Just joined <- [M.lookup one kept]]
             , wkBuysFrom = [bought | MeetSupplier _ (OfModel bought) <- M.keys kept]
             , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = counts} <- gives, why <- leftOut cancelled counts]
+            , wkTwice =
+                [ Twice{twVariant = variant, twAdded = one, twLine = other}
+                | (one, reached) <- takenBy
+                , one `elem` addedLines
+                , other <- take 1 [name' | (name', same) <- takenBy, name' /= one, same == reached]
+                ]
             }
       where
         made :: RecipeProduct
@@ -571,7 +601,16 @@ work context variant asked = case M.lookup variant (ixVariants model) of
 
         problems :: [NonEmpty Blocking]
         gives :: [Given]
-        (problems, gives) = partitionEithers [toEither (given context name line at) | line <- rcLines recipe, at <- maybe [scope] (within model scope) (rlForEach line)]
+        (problems, gives) = partitionEithers [toEither (given context name line at) | line <- own, at <- maybe [scope] (within model scope) (rlForEach (vlLine line))]
+
+        own :: [VariantLine]
+        own = linesFor recipe (vrKey variant)
+
+        addedLines :: [LineName]
+        addedLines = [rlName line | VariantLine line (AddedBy _) <- own]
+
+        takenBy :: [(LineName, Meeting)]
+        takenBy = [(rlName (gvLine one), meeting (coReached reached)) | one@Given{gvCounts = Right reached} <- gives]
 
         counted :: [Counted]
         counted = [one | Given{gvCounts = Right one} <- gives]

@@ -82,6 +82,9 @@ spec = describe "RecipeWrite" $ do
 
         it "takes a column that nothing reads: only the person who writes is told" $
             applying (firstWrite <> rewriting (changed "place.csv" "place,electricity\nIN,grid_in\nTR,grid_tr" "place,electricity,altitude\nIN,grid_in,12\nTR,grid_tr,900" chainFiles)) `shouldBe` Right ()
+
+        it "takes a line added for what its variant already takes: only the person who writes is told" $
+            applying (firstWrite <> rewriting (excepting "ginning.toml" "IN organic" ["line = \"rail\"", "add = { kind = \"input\", supplier = \"lorry\", amount = 1, unit = \"t*km\" }"] chainFiles)) `shouldBe` Right ()
   where
     applying :: RecipesWritten -> Either Text ()
     applying = void . applyRecipes (judgedIn emptyDb)
@@ -477,6 +480,41 @@ planRecipesSpec = do
             db <- held
             refusals (beside db) checked `shouldBe` ["ginning.toml, check mass: 900 where 1000 is expected, within 5. What is already made would be lost: the recipe ginning for IN organic"]
 
+        it "takes a supplier that an exception alone names, with its product, from the database it is in" $ do
+            let onlyThere = changed "place.csv" "TR,grid_tr" "TR,grid_in" sentFiles
+            refusals (beside emptyDb) onlyThere `shouldBe` ["suppliers.csv: grid_tr is used by no cell"]
+            (after, told) <- writing (beside emptyDb) (excepting "ginning.toml" "IN organic" ["line = \"lorry\"", "replace = { supplier = \"grid_tr\", unit = \"kWh\" }"] onlyThere)
+            rtMade told `shouldBe` M.fromList mintedMade
+            map fst (linesOf (minted "ginning" "IN organic") after) `shouldContain` [prActivity gridTrRef]
+
+        it "brings the product of a supplier that nothing but an exception buys" $ do
+            let files = excepting "farm.toml" "IN organic" ["line = \"rail\"", "add = { kind = \"input\", supplier = \"rail\", amount = 1, unit = \"MJ\" }"] $ M.adjust (<> "rail,background,heat from liquefied gas,GLO,heat,MJ,,,\n") "suppliers.csv" farmsAlone
+            (after, told) <- writing (beside emptyDb) files
+            M.keys (rtMade told) `shouldBe` [farmIn, farmTr]
+            lookup (prActivity heatRef) (linesOf (minted "farm" "IN organic") after) `shouldBe` Just 1
+
+        it "refuses a line added for what its variant already takes, naming the one to correct" $
+            refusals (beside emptyDb) (excepting "ginning.toml" "IN organic" ["line = \"rail\"", "add = { kind = \"input\", supplier = \"lorry\", amount = 1, unit = \"t*km\" }"] sentFiles)
+                `shouldBe` ["ginning.toml, exception IN organic, rail: the line lorry already takes what it adds: correct that line"]
+
+        it "writes a process whose check fails, once the value is accepted" $ do
+            db <- held
+            (_, told) <- writing (beside db) (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 900"] checked)
+            (rtRemoved told, rtWarnings told) `shouldBe` (M.empty, [])
+
+        it "says that the checks do not see an exception made to a line" $ do
+            (_, told) <- writing (beside emptyDb) (excepting "ginning.toml" "IN organic" ["line = \"lpg\"", "remove = true"] (excepting "ginning.toml" "IN organic" ["check = \"mass\"", "accept = 900"] checked))
+            rtWarnings told `shouldBe` ["ginning.toml, checks: they read the tables, and do not see the exceptions made to the lines of IN organic"]
+
+        it "has a variant with an exception follow its recipe for the rest" $ do
+            let except = excepting "ginning.toml" "IN organic" ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"]
+            (db, _) <- writing (beside emptyDb) (except chainFiles)
+            (after, _) <- writing (beside db) (except (changed "ginning.toml" "haul_ginning * fibre_share" "2 * haul_ginning * fibre_share" chainFiles))
+            let ginned = minted "ginning" "IN organic"
+                haul = lookup (prActivity lorryRef) . linesOf ginned
+            haul after `shouldBe` ((2 *) <$> haul db)
+            map fst (linesOf ginned after) `shouldContain` [prActivity gridTrRef]
+
         it "blocks a new variant that does not pass a check" $ do
             (_, told) <- writing (beside emptyDb) checked
             M.keys (rtMade told) `shouldBe` [farmIn, farmTr]
@@ -611,6 +649,15 @@ planRecipesSpec = do
             M.adjust (<> "IN modern,IN,2100,0.01,340,560,1.60,0.25,180,0,30\n") "chain.csv" chainFiles
     withoutOrganic = changed "chain.csv" "IN organic,IN,1700,0.01,340,560,1.60,0.25,180,0,30\n" "" (changed "fertiliser_use.csv" "1,IN organic,compost,5000\n" "" chainFiles)
 
+    -- The two farms, and nothing they do not read.
+    farmsAlone :: M.Map FileName Text
+    farmsAlone =
+        M.insert "chain.csv" "chain,place,yield,ef_n2o\nIN organic,IN,1700,0.01\nTR conventional,TR,3800,0.01\n"
+            . M.insert "place.csv" "place\nIN\nTR\n"
+            . M.insert "common.csv" "n2o\nn2o\n"
+            . M.adjust (T.unlines . filter (\line -> not (any (`T.isPrefixOf` line) ["grid_", "lorry", "lpg_"])) . T.lines) "suppliers.csv"
+            $ M.delete "ginning.toml" sentFiles
+
     withAltitude :: M.Map FileName Text -> M.Map FileName Text
     withAltitude = M.adjust (T.unlines . zipWith (flip (<>)) (",altitude" : repeat ",12") . T.lines) "chain.csv"
 
@@ -638,6 +685,14 @@ writeRecipesSpec = describe "writeRecipes" $ do
             told <- writing manager corrected
             M.keys (rtRemoved told) `shouldBe` [Variant "farm" "IN organic", Variant "farm" "TR conventional"]
             live <- heldModel manager
+            reloaded manager >>= (`shouldBeAs` live)
+
+    it "gives the exceptions back with the processes they change" $
+        withEmptyModel $ \manager -> do
+            _ <- writing manager sentFiles
+            _ <- writing manager (excepting "ginning.toml" "IN organic" ["line = \"electricity\"", "replace = { supplier = \"grid_tr\" }"] chainFiles)
+            live <- heldModel manager
+            map fst (linesOf (minted "ginning" "IN organic") live) `shouldContain` [prActivity gridTrRef]
             reloaded manager >>= (`shouldBeAs` live)
 
     it "gives them back too when a process was written by hand in between" $

@@ -1444,6 +1444,11 @@ description r = case r of
               \another recipe), [[wastes]] (supplier: its treatment), [[emissions]] and \
               \[[resources]] (flow). supplier and flow name the column holding a row of \
               \suppliers.csv or flows.csv, never the row itself.\n\
+              \[[exceptions]] (variant, line, reason) makes one row differ: replace = \
+              \{ supplier, flow, amount or unit }, remove = true, or add = { kind, \
+              \supplier or flow, amount, unit }, its supplier and flow being rows of \
+              \suppliers.csv and flows.csv. With check in place of line, accept = the \
+              \value admitted.\n\
               \suppliers.csv: every column above; give database and id (process_id of \
               \search_activities), or process, place, product and unit as the database \
               \writes them. flows.csv: "
