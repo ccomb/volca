@@ -49,6 +49,7 @@ library
                      , App.Env
                      , App.Idle
                      , Data.CsvText
+                     , Data.TomlText
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
@@ -482,6 +483,7 @@ test-suite lca-tests
                      , CrossDBSubstitutionSpec
                      , GapReportSpec
                      , CsvTextSpec
+                     , TomlTextSpec
                      , CutoffsSpec
                      , ComputeWithCutoffsSpec
                      , LinkingReportSpec
