@@ -20,14 +20,15 @@ import Data.VisibleFiles (listDirectoryRecursive)
 import System.Environment (getEnv)
 import Test.Hspec
 
+import Config (DatabaseConfig (..))
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..))
 import Database.Block (processName, rowActivity)
-import Database.Edit (RecipesSent (..), WriteVerb (..), refusalMessage, writeActivities, writeRecipes)
+import Database.Edit (RecipesSent (..), WriteRefusal (..), WriteVerb (..), recipesSheet, refusalMessage, writeActivities, writeRecipes)
 import Database.Journal (nothingStated)
 import Database.Manager (CollectionName (..), DatabaseManager (..), DependencyEdit (..), LoadedDatabase (..), addDependencyToStaged, asideFor, carryTables, finalizeDatabase, loadDatabase, unloadDatabase)
 import Database.Recipe (Blocking (..))
 import Database.RecipeFile (FileName, RecipeName (..), RowKey (..), Variant (..))
-import Database.RecipeWrite (filesAlone)
+import Database.RecipeWrite (Sheet (..), filesAlone)
 import FlowFactorsSpec (carbonDioxideIn, methodNamed)
 import Method.Types (MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
 import RecipeFixture
@@ -149,7 +150,17 @@ spec = describe "a change of a process model, tried" $ do
             atomically (modifyTVar' (dmLoadedDbs manager) (M.insert "clothes" created{ldDatabase = homeDb{dbDependsOn = ["model"]}}))
             trial <- trying manager (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)
             tlRefusals trial `shouldBe` ["Cannot edit model: still required by clothes. Unload dependents first."]
+            sheet <- either (fail . T.unpack . refusalMessage) pure =<< recipesSheet manager "model" (filesAlone (M.map Just (changed "chain.csv" "IN,1700" "IN,2550" sentFiles)))
+            shRefusals sheet `shouldBe` tlRefusals trial
             length (tlProcesses trial) `shouldBe` 2
+
+    it "gives the lines of a database that takes no write, and says that refusal" $
+        withCreated apart $ \manager _ -> do
+            writeModel manager
+            atomically (modifyTVar' (dmLoadedDbs manager) (M.adjust (\held -> held{ldConfig = (ldConfig held){dcIsUploaded = False}}) "model"))
+            sheet <- either (fail . T.unpack . refusalMessage) pure =<< recipesSheet manager "model" (filesAlone M.empty)
+            M.null (shVariants sheet) `shouldBe` False
+            shRefusals sheet `shouldBe` [refusalMessage (NotWritable "model")]
 
     it "changes nothing when the files are the ones written" $
         withCreated apart $ \manager _ -> do

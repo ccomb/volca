@@ -206,7 +206,7 @@ import Database.Manager (
  )
 import Database.Rebuild (Transfer, processKey, resolveProcess)
 import Database.RecipeFile (Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
-import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), Sheet, WriteContext (..), planRecipes, readRecipes, sheetOf)
+import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), Sheet (..), WriteContext (..), planRecipes, readRecipes, sheetOf)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -1228,12 +1228,16 @@ databaseRecipes :: DatabaseManager -> Text -> IO (Either WriteRefusal RecipesRep
 databaseRecipes manager dbName =
     getDatabase manager dbName >>= maybe (pure (Left (NotLoaded dbName))) (fmap (Right . readRecipes) . writeContext manager . ldDatabase)
 
--- | The model a database would keep with these files, line by line. Nothing is written.
+-- | The model a database would keep with these files, line by line. Nothing is written, so one that takes no write is read too, and says it among the refusals.
 recipesSheet :: DatabaseManager -> Text -> RecipesAsked -> IO (Either WriteRefusal Sheet)
 recipesSheet manager dbName asked =
     getDatabase manager dbName >>= \case
         Nothing -> pure (Left (NotLoaded dbName))
-        Just loaded -> first (Malformed . NE.toList) . (`sheetOf` asked) <$> writeContext manager (ldDatabase loaded)
+        Just loaded -> do
+            given <- writeContext manager (ldDatabase loaded)
+            required <- stillRequired manager dbName
+            let closed = [NotWritable dbName | not (dcIsUploaded (ldConfig loaded))] <> either pure (const []) required
+            pure (bimap (Malformed . NE.toList) (\sheet -> sheet{shRefusals = map refusalMessage closed <> shRefusals sheet}) (sheetOf given asked))
 
 -- | What a model written in this database can buy from: itself, and those of the loaded databases it draws suppliers from.
 writeContext :: DatabaseManager -> Database -> IO WriteContext
