@@ -643,6 +643,10 @@ spec = describe "Service.Compare" $ do
             perTonne <- comparison (Just "tonne") [(1000, kg, [buys 90 steel 2000])]
             fmap (map falAmounts . ftaLines) (famTable perTonne) `shouldBe` Just [InOneUnit "kg" [Just 2000]]
 
+        it "names what each process makes" $ do
+            family <- tableOf [[buys 90 steel 2], [buys 90 steel 2]]
+            map fprProductName (NE.toList (ftaProcesses family)) `shouldBe` [Just "heat", Just "heat"]
+
         it "takes the measure most processes share, whatever their order" $ do
             let sixth = (1, litre, [buys 90 steel 7])
                 five = replicate 5 (1, kg, [buys 90 steel 2])

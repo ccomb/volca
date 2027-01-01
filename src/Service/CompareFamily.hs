@@ -36,6 +36,7 @@ that is a question, never an error: the numbers alone do not say.
 -}
 module Service.CompareFamily (compareFamily, familyRefusal, maxFamily, askedFrom, answeredFor) where
 
+import Control.Monad (mfilter)
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (partitionEithers)
@@ -69,9 +70,9 @@ import API.Types (
     Quantity (..),
  )
 import Data.Median (median)
-import Service (ServiceError)
+import Service (ReferenceProductInfo (rpName), ServiceError, referenceProductOf)
 import Service.Compare (LineGroup (..), LineKey, ProcessIn (..), Sides (..), linesOf, namesNothing, onto, referenceProduct, resolveProcess, sameNameKey, stripGeoSuffix, unitDefinition)
-import Types (Activity (..), Database, TechRole (..))
+import Types (Activity (..), Database (..), TechRole (..))
 import UnitConversion (Dimension, UnitConfig, UnitDef (..), convertUnit, unitKey)
 
 -- | A process under the id it was asked by, with what it makes as written.
@@ -182,13 +183,16 @@ memberPer units productUnit Making{maFound = one@Found{..}, maProduct = made} = 
     member :: Double -> Member
     member factor =
         Member
-            { mbProcess = FamilyProcess fdProcessId (activityName (inActivity fdProcess)) (activityLocation (inActivity fdProcess)) made
+            { mbProcess = FamilyProcess fdProcessId (activityName (inActivity fdProcess)) (activityLocation (inActivity fdProcess)) productName made
             , mbLines = M.fromListWith (flip added) [(sameNameKey line, Written line{lgAmounts = M.map perOne (lgAmounts line)} (NE.singleton (lgFlowName line))) | line <- linesOf fdProcess, not (isProduct (lgRole line))]
             }
       where
         -- A treatment writes its product with a minus sign, and its inputs without.
         perOne :: Double -> Double
         perOne amount = amount * factor / abs (qtyAmount made)
+
+    productName :: Maybe Text
+    productName = mfilter (not . T.null) (rpName <$> referenceProductOf (dbTechFlows (inDatabase fdProcess)) (dbUnits (inDatabase fdProcess)) (inActivity fdProcess))
 
     added :: Written -> Written -> Written
     added (Written earlier names) (Written later more) = Written earlier{lgAmounts = M.unionWith (+) (lgAmounts earlier) (lgAmounts later)} (names <> more)

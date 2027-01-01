@@ -235,6 +235,8 @@ data FamilyProcess = FamilyProcess
     { fprProcessId :: !Text
     , fprActivityName :: !Text
     , fprLocation :: !Text
+    , fprProductName :: !(Maybe Text)
+    -- ^ Absent when its database does not name the flow.
     , fprProduct :: !Quantity
     }
     deriving (Eq, Show, Generic)
