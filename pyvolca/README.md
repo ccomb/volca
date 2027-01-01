@@ -2046,9 +2046,9 @@ each as it is::
 
 What the processes share is written once, and the rest in a row for
 each; a row added to that table is one process more. They make one
-same amount of product. One written in this database joins the family.
+same amount of product. One written in this database becomes a variant.
 One read from the files of this database, or in ``other_database``,
-stays as it is, and the family makes a copy of it. In this database,
+stays as it is, and its copy is the variant. In this database,
 the copy waits for another name or place. An engine before wire
 revision 172 refuses a process read from the files of this database.
 

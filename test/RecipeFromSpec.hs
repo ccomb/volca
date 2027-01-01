@@ -269,7 +269,7 @@ roundTripSpec = describe "the processes once taken over" $ do
 
 fromFilesSpec :: Spec
 fromFilesSpec = describe "a process read from the files of the database" $ do
-    it "starts a family in that database, where it stays, and its copy waits for another name or place" $
+    it "has variants in that database, where it stays, and its copy waits for another name or place" $
         withEmptyModel $ \manager -> do
             readingFiles manager
             before <- heldModel manager
