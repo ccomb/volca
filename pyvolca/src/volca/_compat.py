@@ -39,8 +39,11 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 171
-"""The newest wire revision this pyvolca understands (revision 171 added
+KNOWN_WIRE = 172
+"""The newest wire revision this pyvolca understands (revision 172 lets
+``propose_recipes()`` start from a process read from the files of its own
+database;
+revision 171 added
 several processes of a database side by side, which ``compare_family()`` asks
 for;
 revision 170 added the

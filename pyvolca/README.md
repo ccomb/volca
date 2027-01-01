@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 171** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 172** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2046,8 +2046,11 @@ each as it is::
 
 What the processes share is written once, and the rest in a row for
 each; a row added to that table is one process more. They make one
-same amount of product. They were written in this database, or are in
-``other_database``, where they stay as they are.
+same amount of product. One written in this database becomes a variant.
+One read from the files of this database, or in ``other_database``,
+stays as it is, and its copy is the variant. In this database,
+the copy waits for another name or place. An engine before wire
+revision 172 refuses a process read from the files of this database.
 
 ``files`` holds each file as what it says, which
 `get_recipe_sheet`, `try_recipes` and

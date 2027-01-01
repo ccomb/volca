@@ -334,7 +334,7 @@ data RecipesFromAPI = RecipesFromAPI
     { rfrFiles :: Map Text FileSent
     -- ^ Each file as what it says, for a sheet, a trial or a write to take as it is
     , rfrTakeOver :: [Text]
-    -- ^ The processes for the write to take over: those asked, unless they are in another database
+    -- ^ The processes for the write to take over: those asked that a person wrote in this database
     , rfrUnstated :: Map Text (NonEmpty Text)
     -- ^ By process, what it states that the files do not
     }

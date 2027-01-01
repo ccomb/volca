@@ -37,6 +37,7 @@ module Database.RecipeWrite (
     Offer (..),
     sheetOf,
     boughtByHand,
+    notMade,
     readRecipes,
 ) where
 
@@ -44,7 +45,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (mfilter)
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Foldable (toList)
+import Data.Foldable (toList, traverse_)
 import Data.List (find, transpose)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
@@ -264,24 +265,32 @@ movingIn db asked = Moving <$> (M.fromList . map (\one -> (bhProcess one, bhActi
             Just (Left (why :| _)) -> refusedTo "keep" named (blockingText why)
             Nothing -> refusedTo "keep" named "the model does not describe it any more"
 
--- | A process with its lines, for a variant to make: one that a person wrote in this database, or any of another one.
+-- | A process with its lines, for a variant to make, or to make a copy of.
 data ByHand = ByHand
     { bhProcess :: !ProcessRef
     , bhActivity :: !Activity
     }
 
+-- | A process that a variant can make from now on, in place of its author.
 writtenByHand :: Database -> Text -> Checked ByHand
-writtenByHand db named = case resolveRow db named of
+writtenByHand db named =
+    notMade "take over" db named `andThen` \one ->
+        if writtenHere (bhProcess one) (bhActivity one)
+            then pure one
+            else refusedTo "take over" named "it was read from the files of this database, and only a process written here can be taken over"
+
+-- | A process of one product that no variant makes, whoever wrote it. What is asked of it starts the refusal.
+notMade :: Text -> Database -> Text -> Checked ByHand
+notMade what db named = case resolveRow db named of
     Nothing -> refused "this database holds no such process"
     Just (MadeRow made) -> refused (askedFor (mbVariant made) <> " makes it already")
     Just (WrittenRow (WholeRow _ _)) -> refused "a process of several products is not made by a model"
     Just (WrittenRow (ProcessRow ref act))
         | prActivity ref `M.member` dbBlocks db -> refused "a process of several products is not made by a model"
-        | not (writtenHere ref act) -> refused "it was read from the files of this database, and only a process written here can be taken over"
         | otherwise -> pure (ByHand ref act)
   where
     refused :: Text -> Checked a
-    refused = refusedTo "take over" named
+    refused = refusedTo what named
 
 refusedTo :: Text -> Text -> Text -> Checked a
 refusedTo what named why = failure (what <> " " <> named <> ": " <> why)
@@ -603,10 +612,35 @@ weighing given moving filled failed =
             <> M.mapWithKey (\key names -> Blocking (supplierPlace key (listed (map databaseText (toList names)) <> " hold this process, and the database it was found in does not any more"))) (fiSeveral filled)
             <> M.map NE.head (fiContrary filled)
 
+    -- A person could not tell the second process of one name, one place and one product from the first.
+    besideFiles :: Map Variant (NonEmpty Blocking)
+    besideFiles = M.mapMaybeWithKey (\variant said -> if said `S.member` fromFiles then Just (NE.singleton (alreadyThere variant said)) else Nothing) toAdd
+
+    alreadyThere :: Variant -> Sought -> Blocking
+    alreadyThere variant said = Blocking (askedFor variant <> ": this database already holds " <> soProcess said <> " (" <> soPlace said <> "), read from its files: give the variant another name or place")
+
+    toAdd :: Map Variant Sought
+    toAdd = M.fromList [(variant, soughtIn (wordsOf said)) | (variant, Right Named{naWords = said}) <- M.toAscList named, not (relied variant)]
+
+    fromFiles :: Set Sought
+    fromFiles =
+        S.fromList
+            [ said
+            | not (M.null toAdd)
+            , ((activity, product'), act) <- M.toAscList byHand
+            , let ref = ProcessRef activity product'
+            , Just said <- [soughtIn . ofWords <$> offerAt Here db ref]
+            , said `S.member` wanted
+            , not (writtenHere ref act)
+            ]
+      where
+        wanted :: Set Sought
+        wanted = S.fromList (M.elems toAdd)
+
     asked :: Variant -> Either (NonEmpty Blocking) Named -> VariantAsked
     asked variant one =
         VariantAsked
-            { vaProcess = toEither (either Failure (pure . naRef) one <* maybe (pure ()) Failure (M.lookup variant failed))
+            { vaProcess = toEither (either Failure (pure . naRef) one <* traverse_ Failure (M.lookup variant failed) <* traverse_ Failure (M.lookup variant besideFiles))
             , vaWithheld = M.map miWhy (fiMissingSuppliers filled) <> (if already variant then M.empty else lost)
             }
 
@@ -843,10 +877,13 @@ unitsOf context = unitTable (acUnitConfig context) (dbUnits (acDb context))
 
 variantsOffered :: AuthorContext -> Set ProcessRef -> RecipeBook -> [Offer]
 variantsOffered context known sent =
-    [ Offer{ofRef = naRef one, ofWords = SupplierWords{swProcess = iwProcess said, swPlace = iwPlace said, swProduct = iwProduct said, swUnit = iwUnit said, swDatabase = Here}, ofFrom = Left variant}
+    [ Offer{ofRef = naRef one, ofWords = wordsOf (naWords one), ofFrom = Left variant}
     | (variant, Right one) <- M.toAscList (namesOf context known sent)
-    , let said = naWords one
     ]
+
+-- | A process of the model as a row of the suppliers names it.
+wordsOf :: IdentityWords -> SupplierWords
+wordsOf said = SupplierWords{swProcess = iwProcess said, swPlace = iwPlace said, swProduct = iwProduct said, swUnit = iwUnit said, swDatabase = Here}
 
 sellerOf :: SupplierHome -> (ProcessRef -> Bool) -> Database -> Seller
 sellerOf home sells db =
