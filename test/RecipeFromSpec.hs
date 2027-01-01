@@ -271,7 +271,7 @@ fromFilesSpec :: Spec
 fromFilesSpec = describe "a process read from the files of the database" $ do
     it "has variants in that database, where it stays, and its copy waits for another name or place" $
         withEmptyModel $ \manager -> do
-            readingFiles manager
+            readingFiles manager fromItsFiles
             before <- heldModel manager
             proposal <- proposing manager [readRef]
             prTakeOver proposal `shouldBe` []
@@ -284,7 +284,7 @@ fromFilesSpec = describe "a process read from the files of the database" $ do
 
     it "is unchanged beside a variant of another place, which buys the same" $
         withEmptyModel $ \manager -> do
-            readingFiles manager
+            readingFiles manager fromItsFiles
             before <- heldModel manager
             texts <- proposedTexts manager [readRef]
             report <- sending manager (filesAlone (M.map Just (changed "boiler_gas.csv" "IN,IN" "FR,FR" texts)))
@@ -295,7 +295,7 @@ fromFilesSpec = describe "a process read from the files of the database" $ do
 
     it "holds back its own copy alone, and is still what the others buy" $
         withEmptyModel $ \manager -> do
-            readingFiles manager
+            readingFiles manager fromItsFiles
             handWritten manager [boiler "oil" "IN" [input readRef 2]]
             report <- proposing manager [readRef, boilerRef "oil" "IN"] >>= sending manager . accepting
             (M.elems (rtTaken report), M.elems (rtMade report)) `shouldBe` ([boilerRef "oil" "IN"], [])
@@ -304,7 +304,7 @@ fromFilesSpec = describe "a process read from the files of the database" $ do
 
     it "lets through a variant of its name and its place that makes another product" $
         withEmptyModel $ \manager -> do
-            readingFiles manager
+            readingFiles manager fromItsFiles
             texts <- proposedTexts manager [readRef]
             report <- sending manager (filesAlone (M.map Just (changed "boiler_gas.toml" "name = \"steam\"" "name = \"hot water\"" texts)))
             (M.size (rtMade report), waiting report) `shouldBe` (1, [])
@@ -314,17 +314,35 @@ fromFilesSpec = describe "a process read from the files of the database" $ do
             void (built =<< createDatabase manager "source" ["background"])
             _ <- built . first refusalMessage =<< writeActivities manager "source" noOrigin nothingStated CreateActivities [boiler "gas" "IN" [input heatRef 3]]
             source <- ldDatabase <$> loadedAs manager "source"
-            readingFiles manager
+            readingFiles manager fromItsFiles
             holding <- heldModel manager
             proposal <- told' (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Just (Loaded (DatabaseName "source") source), plUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
             report <- sending manager (accepting proposal)
             (M.elems (rtMade report), waiting report) `shouldBe` ([], [alreadyThere])
 
+    it "waits too when the files write the same name with a blank more" $
+        withEmptyModel $ \manager -> do
+            readingFiles manager fromItsFiles
+            texts <- proposedTexts manager [readRef]
+            withEmptyModel $ \other -> do
+                readingFiles other fromItsFiles{activityName = "boiler, gas "}
+                report <- sending other (filesAlone (M.map Just texts))
+                (M.elems (rtMade report), waiting report) `shouldBe` ([], [alreadyThere])
+
+    it "has its copy take of itself what it takes of itself" $
+        withEmptyModel $ \manager -> do
+            readingFiles manager fromItsFiles{activityLines = packExchanges (supplierLine (recorded Here readRef) (Quantity 0.05 (unitIdOf "kg") Nothing) : exchanges fromItsFiles)}
+            texts <- proposedTexts manager [readRef]
+            void (sending manager (filesAlone (M.map Just (changed "boiler_gas.csv" "IN,IN" "FR,FR" (changed "suppliers.csv" "boiler_gas,IN" "boiler_gas,FR" texts)))))
+            after <- heldModel manager
+            boughtBy (boilerRef "gas" "FR") after `shouldMatchList` [(Just (prActivity (boilerRef "gas" "FR")), 0.05), (Just (prActivity heatRef), 3)]
+            boughtBy readRef after `shouldMatchList` [(Just (prActivity readRef), 0.05), (Just (prActivity heatRef), 3)]
+
     it "does not undo a process made before it was told apart" $
         withEmptyModel $ \manager -> do
             handWritten manager [boiler "gas" "IN" [input heatRef 3]]
             takenOver manager [boilerRef "gas" "IN"]
-            readingFiles manager
+            readingFiles manager fromItsFiles
             report <- sending manager (filesAlone M.empty)
             waiting report `shouldBe` []
             after <- heldModel manager
@@ -340,20 +358,18 @@ fromFilesSpec = describe "a process read from the files of the database" $ do
     readRef :: ProcessRef
     readRef = ProcessRef (mkUUID 401) (mkUUID 402)
 
-    readingFiles :: DatabaseManager -> IO ()
-    readingFiles manager = do
+    readingFiles :: DatabaseManager -> Activity -> IO ()
+    readingFiles manager read' = do
         db <- heldModel manager
-        holding <- built (insertActivities fixtureUnits [fromItsFiles] db{dbTechFlows = M.insert (prProduct readRef) steam (M.union (dbTechFlows db) (sdbTechFlows background)), dbUnits = M.union (dbUnits db) (sdbUnits background)})
+        holding <- built (insertActivities fixtureUnits [inserted readRef read'] db{dbTechFlows = M.insert (prProduct readRef) steam (M.union (dbTechFlows db) (sdbTechFlows background)), dbUnits = M.union (dbUnits db) (sdbUnits background)})
         atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldDatabase = holding}) "model")
 
-    fromItsFiles :: ResolvedInsert
+    fromItsFiles :: Activity
     fromItsFiles =
-        inserted
-            readRef
-            (mkActivity "boiler, gas" [productLine ReferenceProduct readRef (Quantity 1 (unitIdOf "kg") Nothing), supplierLine (recorded (In "background") heatRef) (Quantity 3 (unitIdOf "MJ") Nothing)])
-                { activityLocation = "IN"
-                , activityUnit = "kg"
-                }
+        (mkActivity "boiler, gas" [productLine ReferenceProduct readRef (Quantity 1 (unitIdOf "kg") Nothing), supplierLine (recorded (In "background") heatRef) (Quantity 3 (unitIdOf "MJ") Nothing)])
+            { activityLocation = "IN"
+            , activityUnit = "kg"
+            }
 
     steam :: TechnosphereFlow
     steam = TechnosphereFlow{tfId = prProduct readRef, tfName = "steam", tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}

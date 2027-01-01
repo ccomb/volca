@@ -62,7 +62,7 @@ import qualified Data.Vector as V
 import Data.Indexing (groupInOrder)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.Author
-import Database.Block (MadeBy (..), ResolvedRow (..), Row (..), askedFor, heldRows, listed, listedWith, processName, productKey, productName, resolveRow, rowActivity, rowProducts, rowsOf, vocabularyOf, writtenOf)
+import Database.Block (MadeBy (..), ResolvedRow (..), Row (..), askedFor, heldRows, listed, listedWith, processName, productKey, resolveRow, rowActivity, rowProducts, rowsOf, vocabularyOf, writtenOf)
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
 import Database.KeptProcess (KeptProcess, keptProcess)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
@@ -265,7 +265,7 @@ movingIn db asked = Moving <$> (M.fromList . map (\one -> (bhProcess one, bhActi
             Just (Left (why :| _)) -> refusedTo "keep" named (blockingText why)
             Nothing -> refusedTo "keep" named "the model does not describe it any more"
 
--- | A process with its lines, for a variant to make: one that a person wrote in this database, or any of another one.
+-- | A process with its lines, for a variant to make, or to make a copy of.
 data ByHand = ByHand
     { bhProcess :: !ProcessRef
     , bhActivity :: !Activity
@@ -614,28 +614,27 @@ weighing given moving filled failed =
 
     -- A person could not tell the second process of one name, one place and one product from the first.
     besideFiles :: Map Variant (NonEmpty Blocking)
-    besideFiles =
-        M.fromList
-            [ (variant, NE.singleton (Blocking (askedFor variant <> ": this database already holds " <> processName act <> ", read from its files: give the variant another name or place")))
-            | (variant, words') <- M.toAscList toAdd
-            , Just act <- [M.lookup words' fromFiles]
-            ]
+    besideFiles = M.mapMaybeWithKey (\variant said -> if said `S.member` fromFiles then Just (NE.singleton (alreadyThere variant said)) else Nothing) toAdd
 
-    toAdd :: Map Variant ReadAs
-    toAdd = M.fromList [(variant, ReadAs{rdName = iwProcess said, rdPlace = iwPlace said, rdProduct = iwProduct said}) | (variant, Right Named{naWords = said}) <- M.toAscList named, not (relied variant)]
+    alreadyThere :: Variant -> Sought -> Blocking
+    alreadyThere variant said = Blocking (askedFor variant <> ": this database already holds " <> soProcess said <> " (" <> soPlace said <> "), read from its files: give the variant another name or place")
 
-    fromFiles :: Map ReadAs Activity
+    toAdd :: Map Variant Sought
+    toAdd = M.fromList [(variant, soughtIn (wordsOf said)) | (variant, Right Named{naWords = said}) <- M.toAscList named, not (relied variant)]
+
+    fromFiles :: Set Sought
     fromFiles =
-        M.fromList
-            [ (words', act)
+        S.fromList
+            [ said
             | not (M.null toAdd)
             , ((activity, product'), act) <- M.toAscList byHand
-            , not (writtenHere (ProcessRef activity product') act)
-            , let words' = ReadAs{rdName = activityName act, rdPlace = activityLocation act, rdProduct = productName (dbTechFlows db) product'}
-            , words' `S.member` wanted
+            , let ref = ProcessRef activity product'
+            , Just said <- [soughtIn . ofWords <$> offerAt Here db ref]
+            , said `S.member` wanted
+            , not (writtenHere ref act)
             ]
       where
-        wanted :: Set ReadAs
+        wanted :: Set Sought
         wanted = S.fromList (M.elems toAdd)
 
     asked :: Variant -> Either (NonEmpty Blocking) Named -> VariantAsked
@@ -696,14 +695,6 @@ weighing given moving filled failed =
     -- The lines of a process taken over leave with it, and those of a process kept stay.
     writtenAfter :: [Row]
     writtenAfter = filter (not . any (`M.member` mvTaken moving) . rowProducts) (rowsOf (writtenOf db)) <> [ProcessRow ref (kgActivity one) | (ref, one) <- M.toAscList keptOut]
-
--- | What a person tells a process of a database by.
-data ReadAs = ReadAs
-    { rdName :: !Text
-    , rdPlace :: !Text
-    , rdProduct :: !Text
-    }
-    deriving (Eq, Ord)
 
 -- | What a process states that another version of it does not.
 lostBetween :: Activity -> Activity -> [Text]
@@ -886,10 +877,13 @@ unitsOf context = unitTable (acUnitConfig context) (dbUnits (acDb context))
 
 variantsOffered :: AuthorContext -> Set ProcessRef -> RecipeBook -> [Offer]
 variantsOffered context known sent =
-    [ Offer{ofRef = naRef one, ofWords = SupplierWords{swProcess = iwProcess said, swPlace = iwPlace said, swProduct = iwProduct said, swUnit = iwUnit said, swDatabase = Here}, ofFrom = Left variant}
+    [ Offer{ofRef = naRef one, ofWords = wordsOf (naWords one), ofFrom = Left variant}
     | (variant, Right one) <- M.toAscList (namesOf context known sent)
-    , let said = naWords one
     ]
+
+-- | A process of the model as a row of the suppliers names it.
+wordsOf :: IdentityWords -> SupplierWords
+wordsOf said = SupplierWords{swProcess = iwProcess said, swPlace = iwPlace said, swProduct = iwProduct said, swUnit = iwUnit said, swDatabase = Here}
 
 sellerOf :: SupplierHome -> (ProcessRef -> Bool) -> Database -> Seller
 sellerOf home sells db =

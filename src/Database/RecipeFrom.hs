@@ -30,7 +30,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -94,7 +94,7 @@ proposed places ids = do
     pure
         Proposal
             { prFiles = files
-            , prTakeOver = if isNothing (plSource places) then map memberRef (filter byItsAuthor (toList members)) else []
+            , prTakeOver = if isNothing (plSource places) then map memberRef (filter (not . staysBeside places . mbProcess) (toList members)) else []
             , prLost = M.fromList [(memberRef member, lost) | (member, after) <- zip (toList members) (toList carried), Just lost <- [NE.nonEmpty (lostBetween (bhActivity (mbProcess member)) after)]]
             }
 
@@ -156,15 +156,17 @@ data Line = Line
 
 data Target
     = Buying !Taken !SupplierHome !ProcessRef
+    | -- | What a process that stays beside its copy takes of itself: the copy takes it of the copy.
+      BuyingItself !Taken !ProcessRef
     | Exchanging !BioDirection !UUID
     deriving (Eq, Ord)
 
 memberRef :: Member -> ProcessRef
 memberRef = bhProcess . mbProcess
 
--- | Whether a person wrote it in its database, rather than its files.
-byItsAuthor :: Member -> Bool
-byItsAuthor member = writtenHere (memberRef member) (bhActivity (mbProcess member))
+-- | Whether it stays in the database that holds the model, beside its copy: the files of that database hold it.
+staysBeside :: Places -> ByHand -> Bool
+staysBeside places process = isNothing (plSource places) && not (writtenHere (bhProcess process) (bhActivity process))
 
 memberName :: Member -> Text
 memberName = processName . bhActivity . mbProcess
@@ -230,8 +232,13 @@ memberOf places process = Member process <$> product' <*> (summed <$> traverse l
 
         supplied :: Taken -> Text -> Checked Line
         supplied way called = case (tkSupplier (ltTakes (taken one)), tkHome (ltTakes (taken one))) of
-            (Just supplier, Just home) -> made (Buying way (seenFrom home) (ProcessRef supplier (exchangeFlowId one))) called Nothing
+            (Just supplier, Just home) -> made (buying way (seenFrom home) (ProcessRef supplier (exchangeFlowId one))) called Nothing
             _ -> refuse ("does not say which process supplies " <> called)
+
+        buying :: Taken -> SupplierHome -> ProcessRef -> Target
+        buying way home supplier
+            | supplier == ref && home == Here && staysBeside places process = BuyingItself way ref
+            | otherwise = Buying way home supplier
 
         made :: Target -> Text -> Maybe Compartment -> Checked Line
         made target called filed =
@@ -400,6 +407,7 @@ data Group
 groupOf :: Line -> Group
 groupOf line = case lnTarget line of
     Buying way _ _ -> OfProduct way (T.toCaseFold (lnCalled line)) (lnUnit line)
+    BuyingItself way _ -> OfProduct way (T.toCaseFold (lnCalled line)) (lnUnit line)
     Exchanging direction flow -> OfFlow direction flow (lnUnit line)
 
 -- | The name of each line in the recipe, a flow by where it is filed when another has its name.
@@ -545,10 +553,15 @@ asTable grid = AsSaid (KM.fromList ["columns" .= grColumns grid, "rows" .= grRow
 -- | The array of a recipe that such a line is in.
 listOf :: Target -> Text
 listOf = \case
-    Buying AsInput _ _ -> "inputs"
-    Buying AsWaste _ _ -> "wastes"
+    Buying way _ _ -> bought way
+    BuyingItself way _ -> bought way
     Exchanging Emission _ -> "emissions"
     Exchanging Resource _ -> "resources"
+  where
+    bought :: Taken -> Text
+    bought = \case
+        AsInput -> "inputs"
+        AsWaste -> "wastes"
 
 -- | The paragraphs of the descriptions, when each process has as many and each can be held.
 paragraphs :: NonEmpty [Text] -> Maybe (Naming [Saying])
@@ -591,6 +604,7 @@ laneIn family name lane keys = do
     role :: Text
     role = case lnTarget line of
         Buying{} -> "supplier"
+        BuyingItself{} -> "supplier"
         Exchanging{} -> "flow"
 
     absent :: Text
@@ -646,6 +660,7 @@ sharedRows places family members lines' =
     rowThere :: Target -> Maybe Text
     rowThere = \case
         Buying _ home ref -> listToMaybe [one | (SupplierKey one, row) <- M.toList (shSuppliers sheets), names home ref row]
+        BuyingItself _ _ -> Nothing
         Exchanging _ flow -> listToMaybe [one | (FlowKey one, row) <- M.toList (shFlows sheets), flId row == Just flow]
 
     names :: SupplierHome -> ProcessRef -> SupplierRow -> Bool
@@ -657,16 +672,26 @@ sharedRows places family members lines' =
     newRow :: Target -> NewRow
     newRow = \case
         Exchanging _ flow -> Flowing ["", "", "", "", "", UUID.toText flow, ""]
-        Buying _ home ref -> Selling $ case variantAt home ref of
-            Just (Variant (RecipeName recipe) (RowKey row)) -> ["", "", "", "", "", "", recipe, row]
-            Nothing -> [case home of Here -> ""; In (DatabaseName name) -> name, "", "", "", "", processRefText ref, "", ""]
+        Buying _ home ref -> Selling (sellingRow home ref (variantAt home ref))
+        BuyingItself _ ref -> Selling (sellingRow Here ref (ofFamily <$> M.lookup ref keys))
+
+    sellingRow :: SupplierHome -> ProcessRef -> Maybe Variant -> [Text]
+    sellingRow home ref = \case
+        Just (Variant (RecipeName recipe) (RowKey row)) -> ["", "", "", "", "", "", recipe, row]
+        Nothing -> [case home of Here -> ""; In (DatabaseName name) -> name, "", "", "", "", processRefText ref, "", ""]
 
     -- The variant that makes a process, of this family or of the model there is. One that stays beside its copy is still what the others buy.
     variantAt :: SupplierHome -> ProcessRef -> Maybe Variant
-    variantAt home ref = asum [Variant (RecipeName (fmName family)) <$> (if home == sourceHome places then M.lookup ref ofFamily else Nothing), if home == Here then M.lookup ref ofModel else Nothing]
+    variantAt home ref = asum [if home == sourceHome places then ofFamily <$> M.lookup ref (M.withoutKeys keys beside) else Nothing, if home == Here then M.lookup ref ofModel else Nothing]
 
-    ofFamily :: Map ProcessRef RowKey
-    ofFamily = M.fromList [(memberRef member, key) | (member, key) <- zip (toList members) (toList (fmKeys family)), isJust (plSource places) || byItsAuthor member]
+    ofFamily :: RowKey -> Variant
+    ofFamily = Variant (RecipeName (fmName family))
+
+    keys :: Map ProcessRef RowKey
+    keys = M.fromList (zip (map memberRef (toList members)) (toList (fmKeys family)))
+
+    beside :: Set ProcessRef
+    beside = S.fromList [memberRef member | member <- toList members, staysBeside places (mbProcess member)]
 
     ofModel :: Map ProcessRef Variant
     ofModel = M.fromList [(ref, variant) | (variant, ref) <- madeVariants (dbRecipes (ldHeld (plHolding places)))]
