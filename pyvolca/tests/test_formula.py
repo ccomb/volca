@@ -182,25 +182,25 @@ def test_get_recipe_lines_needs_revision_170(mocked_client):
     session.get.assert_not_called()
 
 
-def test_compare_family_sends_the_processes_and_the_unit_when_there_is_one(mocked_client, make_response):
+def test_compare_variants_sends_the_processes_and_the_unit_when_there_is_one(mocked_client, make_response):
     client, session = mocked_client
     client._checked = True
-    client._server_wire = 171
+    client._server_wire = 173
     session.post.return_value = make_response({"table": None, "setApart": []})
-    assert client.compare_family(["a_b", "c_d"])["table"] is None
-    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/family"
+    assert client.compare_variants(["a_b", "c_d"])["table"] is None
+    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/variants"
     assert session.post.call_args[1]["json"] == {"processIds": ["a_b", "c_d"]}
-    client.compare_family(["a_b"], unit="kg", db_name="other")
-    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/other/family"
+    client.compare_variants(["a_b"], unit="kg", db_name="other")
+    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/other/variants"
     assert session.post.call_args[1]["json"] == {"processIds": ["a_b"], "unit": "kg"}
 
 
-def test_compare_family_needs_revision_171(mocked_client):
+def test_compare_variants_needs_revision_173(mocked_client):
     client, session = mocked_client
     client._checked = True
-    client._server_wire = 170
-    with pytest.raises(VolcaError, match="wire revision >= 171"):
-        client.compare_family(["a_b"])
+    client._server_wire = 172
+    with pytest.raises(VolcaError, match="wire revision >= 173"):
+        client.compare_variants(["a_b"])
     session.post.assert_not_called()
 
 

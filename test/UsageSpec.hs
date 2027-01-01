@@ -32,8 +32,8 @@ import Test.Hspec
 import API.DatabaseHandlers (recipesFromHandler)
 import API.MCP (Era (..), mcpApp, modernVersion, toolUses)
 import qualified API.Resources as R
-import API.Routes (getActivityComparison, getActivityInventory, postFamily)
-import API.Types (FamilyRequest (..), RecipesFromRequest (..))
+import API.Routes (getActivityComparison, getActivityInventory, postVariants)
+import API.Types (RecipesFromRequest (..), VariantsRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Data.JournalFile (Author (..))
@@ -199,11 +199,11 @@ spec = do
                     map (\l -> (ulKind l, ulDatabase l, ulProcess l)) . upLines <$> readUsage lg 0
                 twice = replicate 2 (Comparing, "root", ProcessKey rootPid)
             DM.acceptTerms manager (Just "account-7") (termsAsked [("root", counting)])
-            counts (\lg -> void (runLogged manager lg Nothing (postFamily "root" (FamilyRequest asked Nothing)))) `shouldReturn` twice
-            counts (\lg -> void (runLogged manager lg Nothing (postFamily "root" (FamilyRequest asked perLitre)))) `shouldReturn` twice
-            counts (\lg -> callMcp manager lg (Just "account-7") "compare_family" [("database", "root"), ("process_ids", toJSON asked)]) `shouldReturn` twice
+            counts (\lg -> void (runLogged manager lg Nothing (postVariants "root" (VariantsRequest asked Nothing)))) `shouldReturn` twice
+            counts (\lg -> void (runLogged manager lg Nothing (postVariants "root" (VariantsRequest asked perLitre)))) `shouldReturn` twice
+            counts (\lg -> callMcp manager lg (Just "account-7") "compare_variants" [("database", "root"), ("process_ids", toJSON asked)]) `shouldReturn` twice
 
-        it "counts the processes a family is made of in the database they are read from, by the route as by the tool" $ do
+        it "counts the processes variants are made of in the database they are read from, by the route as by the tool" $ do
             manager <- managerDeclaring (Just ecoinvent)
             let supplied = processIdToText dependency 0
                 counts act = do

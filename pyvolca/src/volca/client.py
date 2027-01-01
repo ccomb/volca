@@ -3403,7 +3403,7 @@ class Client:
             )
         )
 
-    def compare_family(
+    def compare_variants(
         self,
         process_ids: Sequence[str],
         *,
@@ -3413,7 +3413,7 @@ class Client:
         """Several processes of one database side by side, per one unit of
         product, and the lines of one that do not follow the others::
 
-            table = client.compare_family(furnaces)["table"]
+            table = client.compare_variants(furnaces)["table"]
             for question in table["asked"].get("questions", []):
                 name = table["processes"][question["process"]]["activityName"]
                 finding = question["finding"]
@@ -3434,13 +3434,13 @@ class Client:
         the one of the measure most of them share. ``setApart`` holds the
         processes that are not in the table, with the reason; ``repeated``,
         ``notFound`` and ``invalid`` the ids that are not either. ``table`` is
-        ``None`` when no process is left. Needs wire revision 171.
+        ``None`` when no process is left. Needs wire revision 173.
         """
-        self._require_wire(171, "compare_family", engine_hint="0.22.0")
+        self._require_wire(173, "compare_variants", engine_hint="0.22.0")
         body: dict[str, Any] = {"processIds": list(process_ids)}
         if unit is not None:
             body["unit"] = unit
-        return self._call("compare_family", body=body, db_name=self._db(db_name))
+        return self._call("compare_variants", body=body, db_name=self._db(db_name))
 
     def explain_score_difference(
         self,
@@ -4211,7 +4211,7 @@ class Client:
 
     def get_recipes(self, *, db_name: str | None = None) -> dict:
         """The process model of the database: the recipes and tables it makes
-        a family of processes from::
+        the variants of a process from::
 
             model = client.get_recipes()
             model["files"]    # {"bread.toml": "name = ...", "bakery.csv": "bakery,place\\n..."}
@@ -4332,8 +4332,8 @@ class Client:
         """The files of a process model that makes processes already written,
         each as it is::
 
-            family = client.propose_recipes([north, south])
-            client.write_recipes(family["files"], take_over=family["takeOver"])
+            proposed = client.propose_recipes([north, south])
+            client.write_recipes(proposed["files"], take_over=proposed["takeOver"])
 
         What the processes share is written once, and the rest in a row for
         each; a row added to that table is one process more. They make one

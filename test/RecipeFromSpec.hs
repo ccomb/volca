@@ -134,7 +134,7 @@ namesSpec = describe "the names they are given" $ do
         [ ("a function", "log", "log_2")
         , ("a digit first", "2-propanol", "v_2_propanol")
         , ("no letter a formula writes", "丙酮", "v")
-        , ("the name of the family", "boiler", "boiler_2")
+        , ("the name of the variants", "boiler", "boiler_2")
         , ("the column of the place", "Place", "place_2")
         ]
         $ \(what, product', column) ->
@@ -167,10 +167,10 @@ namesSpec = describe "the names they are given" $ do
             writes manager sentFiles
             let named' name place = (boiler "" place [input heatRef 1, input gridInRef 1, emitted 0.3]){aaName = name}
                 refOf' name place = ProcessRef (authoredActivityUUID name place) (authoredProductUUID "steam" "kg")
-            forM_ [("Chain", "chain_2"), ("Suppliers", "suppliers_2"), ("Yield", "yield")] $ \(name, family) -> do
+            forM_ [("Chain", "chain_2"), ("Suppliers", "suppliers_2"), ("Yield", "yield")] $ \(name, called) -> do
                 handWritten manager [named' name "IN", named' name "TR"]
                 proposal <- proposing manager [refOf' name "IN", refOf' name "TR"]
-                M.keys (prFiles proposal) `shouldContain` [FileName (family <> ".csv")]
+                M.keys (prFiles proposal) `shouldContain` [FileName (called <> ".csv")]
                 trial <- trying manager (accepting proposal)
                 (map tpProcess (tlProcesses trial), tlRefusals trial) `shouldBe` ([], [])
             before <- heldModel manager
@@ -423,7 +423,7 @@ refusalSpec = describe "what no model makes" $
                                , "start from " <> processRefText diggerRef <> ": this database holds no such process"
                                ]
             whys manager [nowhereRef] `shouldReturn` ["boiler, gas () has no place"]
-            whys manager [boilerRef "gas" "IN", boilerRef "oil" "IN"] `shouldReturn` ["the processes of a family make one same amount: boiler, gas (IN) makes 1 kg, and boiler, oil (IN) makes 10 kg"]
+            whys manager [boilerRef "gas" "IN", boilerRef "oil" "IN"] `shouldReturn` ["variants make one same amount of product: boiler, gas (IN) makes 1 kg, and boiler, oil (IN) makes 10 kg"]
 
 -- | A process that makes steam, written by its author.
 boiler :: Text -> Text -> [AuthoredLine] -> AuthoredActivity

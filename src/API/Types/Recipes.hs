@@ -317,11 +317,11 @@ data RecipesSheetRequest = RecipesSheetRequest
 instance FromJSON RecipesSheetRequest where
     parseJSON = parseClosed
 
--- | Processes already written, to make a family of.
+-- | Processes already written, to make into variants.
 data RecipesFromRequest = RecipesFromRequest
     { rfqProcessIds :: NonEmpty Text
     , rfqOtherDatabase :: Maybe Text
-    -- ^ The database they are in, when it is not the one to write the family in
+    -- ^ The database they are in, when it is not the one to write the variants in
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped RecipesFromRequest)

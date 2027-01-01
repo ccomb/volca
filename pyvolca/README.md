@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 172** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 173** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -390,7 +390,7 @@ study.set_products(whole, factory.products, "wet mass")
 
 State the amounts for the whole factory, never divided: the engine shares them between the products. `whole` reads the factory as you wrote it, and `edit_exchanges(whole, ...)` corrects one of its lines once for every product. Ask a score of the process of a product, such as `sugar`.
 
-## Write a family of processes
+## Write the variants of a process
 
 > *I have one inventory to write for thirty countries: how do I avoid thirty processes to keep alike?*
 
@@ -727,34 +727,6 @@ in ``matched_on``, and a key several activities answer to is listed in
 ``ambiguous`` rather than paired. ``limit`` keeps the first entries of
 each list; the counts always cover them all.
 
-##### `Client.compare_family(process_ids: Sequence[str], *, unit: str | None = None, db_name: str | None = None) -> dict`
-
-Several processes of one database side by side, per one unit of
-product, and the lines of one that do not follow the others::
-
-    table = client.compare_family(furnaces)["table"]
-    for question in table["asked"].get("questions", []):
-        name = table["processes"][question["process"]]["activityName"]
-        finding = question["finding"]
-        if finding["tag"] == "LinesOff":
-            for off in finding["lines"]:
-                print(name, off["line"]["flowName"], off["amount"], off["expected"])
-
-``expected`` is what the other processes would give that line. Where
-the numbers do not say which of two lines is off, the tag is
-``CannotTell``, and each line has ``here`` and ``elsewhere``, its
-proportion with the line in ``against``. It is a question, never an
-error: read the source before correcting anything. Nothing is asked
-of too few processes, and ``asked`` then says how many are ``needed``.
-
-``lines`` is every input, emission and other product, with the amount
-of each process in the order of ``processes``, ``None`` where it has no
-such line. ``unit`` is the one the products are put per: by default,
-the one of the measure most of them share. ``setApart`` holds the
-processes that are not in the table, with the reason; ``repeated``,
-``notFound`` and ``invalid`` the ids that are not either. ``table`` is
-``None`` when no process is left. Needs wire revision 171.
-
 ##### `Client.compare_method_collections(collection: str, other_collection: str, *, pairs: list[str] | None = None, category: str | None = None, limit: int | None = None) -> dict`
 
 Compare two loaded method collections, category by category.
@@ -777,6 +749,34 @@ reference, is the same on both sides. Categories pair as in
 pair's points are ``(left score, right score)`` per activity, ready
 for `volca.compare_plot.scatter_grid`. ``chunk`` and ``workers``
 are as in `score_table`. Refuses one collection compared with itself.
+
+##### `Client.compare_variants(process_ids: Sequence[str], *, unit: str | None = None, db_name: str | None = None) -> dict`
+
+Several processes of one database side by side, per one unit of
+product, and the lines of one that do not follow the others::
+
+    table = client.compare_variants(furnaces)["table"]
+    for question in table["asked"].get("questions", []):
+        name = table["processes"][question["process"]]["activityName"]
+        finding = question["finding"]
+        if finding["tag"] == "LinesOff":
+            for off in finding["lines"]:
+                print(name, off["line"]["flowName"], off["amount"], off["expected"])
+
+``expected`` is what the other processes would give that line. Where
+the numbers do not say which of two lines is off, the tag is
+``CannotTell``, and each line has ``here`` and ``elsewhere``, its
+proportion with the line in ``against``. It is a question, never an
+error: read the source before correcting anything. Nothing is asked
+of too few processes, and ``asked`` then says how many are ``needed``.
+
+``lines`` is every input, emission and other product, with the amount
+of each process in the order of ``processes``, ``None`` where it has no
+such line. ``unit`` is the one the products are put per: by default,
+the one of the measure most of them share. ``setApart`` holds the
+processes that are not in the table, with the reason; ``repeated``,
+``notFound`` and ``invalid`` the ids that are not either. ``table`` is
+``None`` when no process is left. Needs wire revision 173.
 
 ##### `Client.compute_sensitivity(process_id: str, method_id: str, perturbations: list[dict], *, collection: str | None = None) -> SensitivityResult`
 
@@ -1676,7 +1676,7 @@ change answers too. Needs wire revision 170.
 ##### `Client.get_recipes(*, db_name: str | None = None) -> dict`
 
 The process model of the database: the recipes and tables it makes
-a family of processes from::
+the variants of a process from::
 
     model = client.get_recipes()
     model["files"]    # {"bread.toml": "name = ...", "bakery.csv": "bakery,place\n..."}
@@ -2041,8 +2041,8 @@ reads them.
 The files of a process model that makes processes already written,
 each as it is::
 
-    family = client.propose_recipes([north, south])
-    client.write_recipes(family["files"], take_over=family["takeOver"])
+    proposed = client.propose_recipes([north, south])
+    client.write_recipes(proposed["files"], take_over=proposed["takeOver"])
 
 What the processes share is written once, and the rest in a row for
 each; a row added to that table is one process more. They make one

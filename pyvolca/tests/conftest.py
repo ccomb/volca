@@ -309,9 +309,9 @@ def fixture_spec() -> dict[str, Any]:
                     ],
                 },
             },
-            "/api/v1/db/{dbName}/family": {
+            "/api/v1/db/{dbName}/variants": {
                 "post": {
-                    "operationId": "compare_family",
+                    "operationId": "compare_variants",
                     "parameters": [
                         {"name": "dbName", "in": "path", "required": True, "schema": {"type": "string"}},
                     ],

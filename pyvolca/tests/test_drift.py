@@ -63,7 +63,7 @@ WRAPPER_OPERATIONS = [
     "edit_flows",
     "get_recipes",
     "get_recipe_lines",
-    "compare_family",
+    "compare_variants",
     "try_recipes",
     "get_recipe_sheet",
     "propose_recipes",

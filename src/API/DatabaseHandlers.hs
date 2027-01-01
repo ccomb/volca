@@ -1205,7 +1205,7 @@ askedSheet manager dbName req =
     (>>= either (Left . Malformed . NE.toList) Right . sheetToAPI (rsqRecipe req))
         <$> recipesSheet manager dbName RecipesAsked{raFiles = M.mapKeysMonotonic FileName (rsqFiles req), raTakeOver = fold (rsqTakeOver req), raKeep = fold (rsqKeep req)}
 
-{- | The files of a family that makes processes already written. They hold the
+{- | The files of the variants that make processes already written. They hold the
 amounts of these, and what the model of the database holds: both must be granted.
 -}
 recipesFromHandler :: Text -> RecipesFromRequest -> AppM RecipesFromAPI

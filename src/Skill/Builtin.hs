@@ -3,7 +3,7 @@
 {- | The skills every engine serves, and how a configuration's own skills
 join them.
 -}
-module Skill.Builtin (builtinSkills, servedSkills, familyExample) where
+module Skill.Builtin (builtinSkills, servedSkills, variantsExample) where
 
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -16,7 +16,7 @@ engine at start, with the reason, rather than being served and dropped by
 the client.
 -}
 builtinSkills :: Either Text [Skill]
-builtinSkills = sequence [carbonFootprint, pefHotspots, processFromDocument, familyFromDocument, methodFromPublication]
+builtinSkills = sequence [carbonFootprint, pefHotspots, processFromDocument, variantsFromDocument, methodFromPublication]
 
 {- | The skills a configuration declares, then each built-in one none of them
 replaces by taking its name.
@@ -115,12 +115,12 @@ processFromDocument =
                     ]
             }
 
-{- | Three plants read in one report, as 'familyFromDocument' shows them: each file with its text.
+{- | Three plants read in one report, as 'variantsFromDocument' shows them: each file with its text.
 The numbers are invented. The report states the second plant for 1 kg and does not say
 what heat the third one uses.
 -}
-familyExample :: [(Text, Text)]
-familyExample =
+variantsExample :: [(Text, Text)]
+variantsExample =
     [
         ( "brick.toml"
         , T.unlines
@@ -211,26 +211,26 @@ familyExample =
         )
     ]
 
-familyFromDocument :: Either Text Skill
-familyFromDocument =
+variantsFromDocument :: Either Text Skill
+variantsFromDocument =
     skillFrom
         SkillSource
-            { sourceName = "family-from-document"
-            , sourceDescription = "Turn a report, a research paper or a workbook that gives the same inventory for several cases (plants, farms, countries, years, scenarios) into a family of processes: one recipe, one row per case, each number as printed with its page. Use when given a document with two or more comparable inventories to write into the database, or cases to add to a family that exists. For one inventory, or inventories that feed one another, use process-from-document."
+            { sourceName = "variants-from-document"
+            , sourceDescription = "Turn a report, a research paper or a workbook that gives the same inventory for several cases (plants, farms, countries, years, scenarios) into the variants of one process: one recipe, one row per case, each number as printed with its page. Use when given a document with two or more comparable inventories to write into the database, or cases to add to variants that exist. For one inventory, or inventories that feed one another, use process-from-document."
             , sourceText =
                 T.unlines $
-                    [ "# A family of processes from a document"
+                    [ "# Variants of a process from a document"
                     , ""
                     , "Go through the steps in order, and stop where step 7 says: nothing is written before the person has said yes. The document gives the same product for several cases: the lines are written once, in a recipe, and each case is a row of a table. Every number of a table is the one the document prints, in the document's unit: never one you converted, estimated, took from another case or remember from another study."
                     , ""
                     , "## Steps"
                     , ""
                     , "1. Read the whole document. List the cases (plants, farms, countries, years), and for each: the table and its page, and the amount of product its numbers are stated for. Then list the lines (inputs, wastes, emissions, resources), and say for each whether it is in every case, under which printed names and in which units. Tell apart what changes from case to case and what is the same for all."
-                    , "   - Fewer than two cases of one product: this is not a family. Say so, and follow the skill `process-from-document` instead when you have it; otherwise write the process with `create_activities`, with the document named as its source and a supplier, or a proxy, for every input."
+                    , "   - Fewer than two cases of one product: there are no variants to make. Say so, and follow the skill `process-from-document` instead when you have it; otherwise write the process with `create_activities`, with the document named as its source and a supplier, or a proxy, for every input."
                     , "   - Impact results (kg CO2-eq, points) are not an inventory: never work amounts back from them."
                     , "   - Two printed names that may be one thing (\"HCl 30 %\", \"hydrochloric acid\"): one line only when the document shows they are the same; otherwise ask."
-                    , "2. Choose the database to write into: the one the person names. Read its model with `get_recipes`. When a recipe there already makes this product, ask whether to add the cases to it or to make a new family. To add: keep every row and column of its tables, add your rows, and send only the files that change."
-                    , "   - The families of a database share its files. A file you send replaces the one of that name: when `get_recipes` shows a `sources.csv`, a `suppliers.csv`, a `flows.csv` or a table of a name you need, send it with all its rows and yours. A row of `sources.csv` left out erases, without a refusal, where the numbers of another family come from."
+                    , "2. Choose the database to write into: the one the person names. Read its model with `get_recipes`. When a recipe there already makes this product, ask whether to add the cases to it or to make a recipe of its own. To add: keep every row and column of its tables, add your rows, and send only the files that change."
+                    , "   - The recipes of a database share its files. A file you send replaces the one of that name: when `get_recipes` shows a `sources.csv`, a `suppliers.csv`, a `flows.csv` or a table of a name you need, send it with all its rows and yours. A row of `sources.csv` left out erases, without a refusal, where the numbers of another recipe come from."
                     , "   - When the person names no database, create one with `create_database`, `depends` being the database that holds the suppliers (`list_databases`). When the name is taken, that database holds work you did not do here: never write into it, and create one under another name."
                     , "   - When the engine refuses for a quota, or offers no tool to write because the instance is read-only, give the files, say why nothing was written, and stop."
                     , "3. Write the tables, with the numbers as printed."
@@ -275,7 +275,7 @@ familyFromDocument =
                     , ""
                     , "A report gives three brick plants side by side in its table 2, and their distances in its text. The second plant is stated for 1 kg, the two others for 1000 kg. The report does not say what heat the third one uses: the cell is empty, `east` waits, `north` and `south` are made."
                     ]
-                        <> concat [["", "`" <> name <> "`", "", "```", T.stripEnd text, "```"] | (name, text) <- familyExample]
+                        <> concat [["", "`" <> name <> "`", "", "```", T.stripEnd text, "```"] | (name, text) <- variantsExample]
             }
 
 methodFromPublication :: Either Text Skill

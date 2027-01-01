@@ -28,12 +28,12 @@ module API.MCP.Brief (
     briefTrial,
 
     -- * Processes side by side
-    briefFamily,
+    briefVariants,
 ) where
 
 import API.MCP.CategoryName (categoryKeys)
 import API.MCP.Enrich (overArray, overItems, overObject)
-import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..), FamilyAsked (..), FamilyComparison (..), FamilyFinding (..), FamilyQuestion (..), FamilyTable (..), LineOfFamily (..), LineOff (..), LineProportion (..), MeasuredAgainst (..), RecipesTrialAPI (..), TrialMethodAPI (..), TriedProcessAPI (..), TriedScoreAPI (..), TriedStateAPI (..))
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..), LineOfVariants (..), LineOff (..), LineProportion (..), MeasuredAgainst (..), QuestionsAsked (..), RecipesTrialAPI (..), TrialMethodAPI (..), TriedProcessAPI (..), TriedScoreAPI (..), TriedStateAPI (..), VariantsComparison (..), VariantsFinding (..), VariantsQuestion (..), VariantsTable (..))
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key (fromText)
 import qualified Data.Aeson.Key as Key
@@ -247,25 +247,25 @@ briefTrial trial =
     line = overObject (without ["position"]) . briefLine WithoutComments
 
 {- | The processes and the questions, with the amounts of the lines that a question
-names. The others are counted: a family of ten furnaces has some two hundred.
+names. The others are counted: a table of ten furnaces has some two hundred.
 -}
-briefFamily :: FamilyComparison -> Value
-briefFamily family = overObject (KM.filter (not . statesNothing) . KM.insert "table" (maybe Null table (famTable family))) (toJSON family)
+briefVariants :: VariantsComparison -> Value
+briefVariants variants = overObject (KM.filter (not . statesNothing) . KM.insert "table" (maybe Null table (vcmTable variants))) (toJSON variants)
   where
-    table :: FamilyTable -> Value
-    table held = overObject (KM.union (KM.fromList ["lines" .= listed, "linesNotListed" .= (length (ftaLines held) - length listed)])) (toJSON held)
+    table :: VariantsTable -> Value
+    table held = overObject (KM.union (KM.fromList ["lines" .= listed, "linesNotListed" .= (length (vtbLines held) - length listed)])) (toJSON held)
       where
         listed :: [Value]
-        listed = [overObject (KM.insert "line" (toJSON rank)) (toJSON line) | (rank, line) <- zip [0 ..] (ftaLines held), rank `elem` named]
+        listed = [overObject (KM.insert "line" (toJSON rank)) (toJSON line) | (rank, line) <- zip [0 ..] (vtbLines held), rank `elem` named]
 
         named :: [Int]
-        named = case ftaAsked held of
+        named = case vtbAsked held of
             TooFewToAsk _ -> []
-            Asked questions -> map lofLine (concatMap linesIn questions)
+            Asked questions -> map lovLine (concatMap linesIn questions)
 
-    linesIn :: FamilyQuestion -> [LineOfFamily]
-    linesIn FamilyQuestion{..} =
-        fqOnlyHere <> case fqFinding of
+    linesIn :: VariantsQuestion -> [LineOfVariants]
+    linesIn VariantsQuestion{..} =
+        vqnOnlyHere <> case vqnFinding of
             LinesOff TheProduct off -> lffLine <$> toList off
             LinesOff (AnotherLine line) off -> line : (lffLine <$> toList off)
             CannotTell line off -> line : (lprLine <$> toList off)
