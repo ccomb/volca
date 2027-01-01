@@ -21,9 +21,11 @@ module Database.ComputedQuality (
     minGroupSize,
 ) where
 
-import Data.List (sort, sortOn)
+import Data.List (sortOn)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
+import Data.Median (median)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -124,8 +126,8 @@ computedQualityReport dbName collection entries unsolvable =
     groupNorm ls
         | length ls < minGroupSize = Nothing
         | otherwise = do
-            m <- median ls
-            mad <- median (map (abs . subtract m) ls)
+            m <- median <$> NE.nonEmpty ls
+            mad <- median <$> NE.nonEmpty (map (abs . subtract m) ls)
             -- A zero MAD means half the group is identical – a degenerate
             -- norm that would flag any honest variation, so judge nothing.
             if mad > 0 then Just (m, 1.4826 * mad) else Nothing
@@ -187,15 +189,6 @@ computedQualityReport dbName collection entries unsolvable =
         , let negs = filter ((< 0) . csScore) (seScores e)
         , s : _ <- [sortOn csScore negs]
         ]
-
--- | Total median: 'Nothing' on an empty list rather than a crash.
-median :: [Double] -> Maybe Double
-median xs = case (drop ((n - 1) `div` 2) sorted, drop (n `div` 2) sorted) of
-    (lo : _, hi : _) -> Just ((lo + hi) / 2)
-    (_, _) -> Nothing
-  where
-    sorted = sort xs
-    n = length xs
 
 fmtScore :: Double -> Text
 fmtScore x = T.pack (showGFloat (Just 3) x "")

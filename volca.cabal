@@ -53,6 +53,7 @@ library
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
+                     , Data.Median
                      , Data.VisibleFiles
                      , Data.Validation
                      , Progress
