@@ -49,6 +49,7 @@ import Impact.Substances (substancesNamed)
 import MonteCarlo (largestExactInteger, maxIterations)
 import Network.HTTP.Types.Method (StdMethod (..))
 import ReducedModel (maxProcesses)
+import Service.CompareFamily (askedFrom, maxFamily)
 import Types (Permission (..))
 import Usage (UsageKind (..))
 
@@ -145,6 +146,7 @@ data Resource
     | CountSearchMatches
     | CompareImpacts
     | CompareActivities
+    | CompareFamily
     | ExplainScoreDifference
     | CompareDatabases
     | CompareMethodCollections
@@ -273,6 +275,7 @@ resourceMutates r = case r of
     CountSearchMatches -> False
     CompareImpacts -> False
     CompareActivities -> False
+    CompareFamily -> False
     ExplainScoreDifference -> False
     CompareDatabases -> False
     CompareMethodCollections -> False
@@ -330,6 +333,7 @@ resourceNeeds r = case r of
     GetSupplyChain -> Just ReadInventory
     GetConsumers -> Just ReadInventory
     CompareActivities -> Just ReadInventory
+    CompareFamily -> Just ReadInventory
     -- A side whose licence keeps its lines is given as its score alone.
     ExplainScoreDifference -> Nothing
     CompareDatabases -> Just ReadInventory
@@ -451,6 +455,7 @@ resourceUsage r = case r of
     GetScoreContributingActivities -> Just Contributing
     CompareImpacts -> Just Comparing
     CompareActivities -> Just Comparing
+    CompareFamily -> Just Comparing
     ExplainScoreDifference -> Just Scoring
     -- A whole database against another, no process asked about.
     CompareDatabases -> Nothing
@@ -572,6 +577,7 @@ apiPath r = case r of
     CountSearchMatches -> Just (GET, ["db", "{dbName}", "search-counts"])
     CompareImpacts -> Nothing -- MCP-only audit tool: cross-DB diff, no canonical HTTP route
     CompareActivities -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "compare"])
+    CompareFamily -> Just (POST, ["db", "{dbName}", "family"])
     ExplainScoreDifference -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "score-difference"])
     CompareDatabases -> Just (GET, ["db", "{dbName}", "compare"])
     CompareMethodCollections -> Just (GET, ["method-collections", "{collection}", "compare"])
@@ -668,6 +674,7 @@ mcpName r = case r of
     CountSearchMatches -> "count_search_matches"
     CompareImpacts -> "compare_impacts"
     CompareActivities -> "compare_activities"
+    CompareFamily -> "compare_family"
     ExplainScoreDifference -> "explain_score_difference"
     CompareDatabases -> "compare_databases"
     CompareMethodCollections -> "compare_method_collections"
@@ -1161,6 +1168,20 @@ description r = case r of
         \1e-9; units by name. 'summary': differing activity name, location, \
         \product name, allocation share, description, stated dates; product amount \
         \by its reference line. Nothing listed: same content."
+    CompareFamily ->
+        "LCA / ACV: put several processes of one database side by side, such as one \
+        \product in several countries or sizes, per one unit of product, and ask about \
+        \the lines that keep one proportion in all the others and not in one. Needs "
+            <> T.pack (show askedFrom)
+            <> " processes to ask, takes "
+            <> T.pack (show maxFamily)
+            <> " at most. A question is never an error: read the source before \
+               \correcting. 'questions': process (its rank in processes, from 0); finding, \
+               \'LinesOff' (amount here, expected from the others) or 'CannotTell' (the \
+               \proportion here and elsewhere, either line may be the one off); inStep, how \
+               \many lines agree (fewer than are off against the product: check its \
+               \amount too); onlyHere, lines no other process has when one is absent. \
+               \Ids left out are listed: setApart (and why), repeated, notFound, invalid."
     CompareDatabases ->
         "LCA / ACV: compare two loaded databases, usually two versions: \
         \processes added, removed, changed (with compare_activities' detail). \
@@ -2172,6 +2193,12 @@ params r = case r of
         , pProcessId
         , Param "other_process_id" "string" Required "Process ID of the process to compare against (activityUUID_productUUID format)"
         , Param "other_database" "string" Optional "Loaded database holding that process, when it is not this one"
+        ]
+    CompareFamily ->
+        [ pDatabase
+        , Param "process_ids" "array" Required ("The processes to put side by side, by process_id. " <> T.pack (show askedFrom) <> " at least to be asked anything.")
+        , Param "unit" "string" Optional "Unit of product to put the amounts per, such as kg. By default, the one of the measure most of the processes share; the others are set apart."
+        , pVerbose "the processes, the questions, and the amounts of only the lines they name. The whole record has every line."
         ]
     CompareDatabases ->
         [ pDatabase

@@ -68,6 +68,15 @@ module Service.Compare (
     pairLines,
     perBaseUnit,
 
+    -- * Lines and units, for several processes at once
+    LineKey,
+    sameNameKey,
+    stripGeoSuffix,
+    referenceProduct,
+    namesNothing,
+    unitDefinition,
+    onto,
+
     -- * The cascade, for other comparisons
     Cascade (..),
     Rung (..),
@@ -85,7 +94,7 @@ import qualified Data.List as L
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -142,7 +151,7 @@ import Database.Author (
     unitsAdded,
     withStatedUnits,
  )
-import Service (LinksByFlow, ReferenceProductInfo (..), ServiceError (ActivityNotFound), TargetRef (..), buildCrossDBLinkMap, crossDBLinkIndex, crossDBLinksOf, mkActivitySummary, referenceProductOf, resolveActivityAndProcessId, resolveTarget)
+import Service (LinksByFlow, ReferenceProductInfo (..), ServiceError (..), TargetRef (..), buildCrossDBLinkMap, crossDBLinkIndex, crossDBLinksOf, mkActivitySummary, referenceProductOf, resolveActivityAndProcessId, resolveTarget)
 import Types (
     Activity (..),
     BioDirection,
@@ -366,6 +375,10 @@ lineKey :: LineMatch -> LineGroup -> Maybe LineKey
 lineKey SameFlow line = Just (ByFlow (lgFlowId line) (lgRole line))
 lineKey SameFlowName line = (\name -> ByFlowName name (lgCompartment line) (lgRole line)) <$> lgNameKey line
 lineKey SameSupplier line = (\maker -> ByMaker maker (lgRole line)) <$> soleMaker line
+
+-- | What makes the lines of several processes one: the name of their flow, or the flow itself when it has none.
+sameNameKey :: LineGroup -> LineKey
+sameNameKey line = fromMaybe (ByFlow (lgFlowId line) (lgRole line)) (lineKey SameFlowName line)
 
 compareLines :: Sides [LineGroup] -> [LineVerdict]
 compareLines sides =
@@ -943,9 +956,13 @@ pairRefusalSentence (ZeroFactor unit) = unit <> " is worth zero in the unit tabl
 
 -- | The unit a process's score is per: the one its database registers for its reference product.
 referenceUnit :: ProcessIn -> Either PairRefusal Text
-referenceUnit p = do
+referenceUnit = fmap qtyUnit . referenceProduct
+
+-- | The reference product of a process, as its source writes its amount.
+referenceProduct :: ProcessIn -> Either PairRefusal Quantity
+referenceProduct p = do
     reference <- maybe (Left NoReferenceProduct) Right (L.find exchangeIsReference (nonPlainExchanges (inActivity p)))
-    maybe (Left UnregisteredUnit) (Right . unitName) (getUnitForExchange (dbUnits (inDatabase p)) reference)
+    maybe (Left UnregisteredUnit) (Right . Quantity (exchangeAmount reference) . unitName) (getUnitForExchange (dbUnits (inDatabase p)) reference)
 
 unitDefinition :: UnitConfig -> Text -> Either PairRefusal UnitDef
 unitDefinition units unit = case readUnit units unit of
@@ -953,6 +970,23 @@ unitDefinition units unit = case readUnit units unit of
     ReadRespelt _ def -> Right def
     ReadAmbiguous{} -> Left (AmbiguousUnit unit)
     ReadUnknown -> Left (UnknownUnit unit)
+
+{- | Whether an id failed because nothing goes by it. As the batch scores sort
+ids: any other failure is an id unusable as sent.
+-}
+namesNothing :: ServiceError -> Bool
+namesNothing = \case
+    ActivityNotFound _ -> True
+    InvalidUUID _ -> False
+    InvalidProcessId _ -> False
+    AmbiguousActivity _ -> False
+    FlowNotFound _ -> False
+    NotScorable _ -> False
+    MatrixError _ -> False
+    Withheld _ -> False
+    ParameterRefused _ -> False
+    NoSuchLine _ -> False
+    ChainRefused _ -> False
 
 {- | The score of each asked process of the database put per one @target@, or
 set apart with why it cannot be. Each process is named by the id it was asked
@@ -975,11 +1009,6 @@ scoreUnits units target db asked =
     chosen = unitDefinition units target >>= \def -> if udFactor def == 0 then Left (ZeroFactor target) else Right def
     attempts :: [(Text, Either ServiceError ProcessIn)]
     attempts = [(processId, resolveProcess db processId) | processId <- asked]
-    -- As the batch scores sort ids: any other failure is an id unusable as sent.
-    namesNothing :: ServiceError -> Bool
-    namesNothing = \case
-        ActivityNotFound _ -> True
-        _ -> False
     scale :: Text -> ProcessIn -> ScoreUnit
     scale processId p =
         ScoreUnit

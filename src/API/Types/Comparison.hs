@@ -13,6 +13,7 @@ import Control.Lens ((&), (.~), (?~))
 import Data.Aeson
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import Data.JournalFile (Source)
+import Data.List.NonEmpty (NonEmpty)
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), Referenced (..), ToSchema (..), enum_, properties, required, type_)
 import Data.Text (Text)
 import GHC.Generics
@@ -127,6 +128,161 @@ data ActivityComparison = ActivityComparison
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped ActivityComparison)
+
+{- | Processes of one database to read side by side. The unit is the one their
+products are put per: the measure most of them share when it is left out.
+-}
+data FamilyRequest = FamilyRequest
+    { frqProcessIds :: ![Text]
+    , frqUnit :: !(Maybe Text)
+    }
+    deriving (Generic)
+    deriving (ToSchema) via (Stripped FamilyRequest)
+
+instance FromJSON FamilyRequest where
+    parseJSON = parseClosed
+
+-- | A line of a family's table.
+data LineOfFamily = LineOfFamily
+    { lofLine :: !Int
+    -- ^ Its rank in 'ftaLines'
+    , lofFlowName :: !Text
+    , lofNamesHere :: ![Text]
+    -- ^ As the process of the question writes it, to find the line there: several when one name covers several lines of it, none when it has no such line.
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped LineOfFamily)
+
+-- | What each process of a family has of one line, per one unit of its product, in the order of 'ftaProcesses'.
+data LineAmounts
+    = -- | Nothing for a process without the line: a zero is one that its source writes.
+      InOneUnit {iouUnit :: !Text, iouAmounts :: ![Maybe Double]}
+    | -- | Its units do not convert into one another, so it is shown as written and nothing is asked of it.
+      UnitsApart {uapAmounts :: ![[Quantity]]}
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped LineAmounts)
+
+{- | An input, an emission or another product of the processes of a family. The
+lines of one process with the same flow name, compartment and role are one,
+whatever place ends their name.
+-}
+data FamilyLine = FamilyLine
+    { falFlowName :: !Text
+    , falCompartment :: !(Maybe Compartment)
+    , falRole :: !LineRole
+    , falAmounts :: !LineAmounts
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyLine)
+
+-- | What the lines of a question are measured against.
+data MeasuredAgainst
+    = TheProduct
+    | AnotherLine {anlLine :: !LineOfFamily}
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped MeasuredAgainst)
+
+-- | A line that leaves its proportion: its amount, zero when absent, and the one the other processes would give it.
+data LineOff = LineOff
+    { lffLine :: !LineOfFamily
+    , lffAmount :: !Double
+    , lffExpected :: !Double
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped LineOff)
+
+-- | A line for one unit of the line it is measured against: in this process, and in the others.
+data LineProportion = LineProportion
+    { lprLine :: !LineOfFamily
+    , lprHere :: !Double
+    , lprElsewhere :: !Double
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped LineProportion)
+
+data FamilyFinding
+    = -- | These lines are the ones to look at.
+      LinesOff {loAgainst :: !MeasuredAgainst, loLines :: !(NonEmpty LineOff)}
+    | -- | These, or the line they are measured against: the numbers do not say which, so no amount is expected.
+      CannotTell {ctAgainst :: !LineOfFamily, ctLines :: !(NonEmpty LineProportion)}
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyFinding)
+
+{- | Lines that keep one proportion in every other process, and not in this one.
+It is a question, never an error: the numbers alone do not say.
+-}
+data FamilyQuestion = FamilyQuestion
+    { fqProcess :: !Int
+    -- ^ Its rank in 'ftaProcesses'
+    , fqInStep :: !Int
+    -- ^ How many lines keep their proportion here too with what the finding measures against
+    , fqFinding :: !FamilyFinding
+    , fqOnlyHere :: ![LineOfFamily]
+    -- ^ When a line is absent, those that this process alone has: one of them often stands in for it
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyQuestion)
+
+data FamilyAsked
+    = -- | Below this many processes, the others agreeing proves little.
+      TooFewToAsk {tfaNeeded :: !Int}
+    | Asked {askQuestions :: ![FamilyQuestion]}
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyAsked)
+
+-- | One process of a family's table, under the id it was asked by, and what it makes as written.
+data FamilyProcess = FamilyProcess
+    { fprProcessId :: !Text
+    , fprActivityName :: !Text
+    , fprLocation :: !Text
+    , fprProductName :: !(Maybe Text)
+    -- ^ Absent when its database does not name the flow.
+    , fprProduct :: !Quantity
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyProcess)
+
+data ApartReason
+    = -- | Its product has the amount zero, and nothing is per none of it.
+      ProductIsZero
+    | NotPerOneUnit {npuReason :: !PairRefusal}
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped ApartReason)
+
+-- | A process left out of the table, and why.
+data ProcessApart = ProcessApart
+    { papProcessId :: !Text
+    , papActivityName :: !Text
+    , papLocation :: !Text
+    , papReason :: !ApartReason
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped ProcessApart)
+
+-- | Several processes side by side, per one unit of product, and the lines that do not follow the others.
+data FamilyTable = FamilyTable
+    { ftaProductUnit :: !Text
+    , ftaProcesses :: !(NonEmpty FamilyProcess)
+    , ftaLines :: ![FamilyLine]
+    , ftaAsked :: !FamilyAsked
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyTable)
+
+-- | The asked processes of one database. Every asked id is in exactly one place: the table, or one of the four lists.
+data FamilyComparison = FamilyComparison
+    { famTable :: !(Maybe FamilyTable)
+    -- ^ Absent when no process is left to show
+    , famSetApart :: ![ProcessApart]
+    , famRepeated :: ![Text]
+    -- ^ Ids of a process that an earlier id already names
+    , famNotFound :: ![Text]
+    -- ^ Well-formed ids that name no process of the database
+    , famInvalid :: ![Text]
+    -- ^ Ids unusable as sent: malformed, or a bare activity id where the activity has several products
+    }
+    deriving (Eq, Show, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped FamilyComparison)
 
 {- | Changes as a comparison writes them, to be looked for in an activity: what
 a reader proposed against one version, asked of a later one.

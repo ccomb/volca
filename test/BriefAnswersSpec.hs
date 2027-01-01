@@ -23,6 +23,7 @@ import API.Routes (CollectionAsk (..))
 import Database.Manager (DatabaseManager (..))
 import FlowContributionSpec (collectionName, managerUnder, methodIdText, payloadOf, productD)
 import Method.Types (Method (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits, noPackageFlows)
+import Service.CompareFamily (maxFamily)
 import Types (Licence (..))
 import Usage (anonymous)
 
@@ -190,6 +191,16 @@ spec = do
         either T.pack (const "") said `shouldSatisfy` T.isInfixOf "Loaded databases: sample"
         scored <- reply manager "score_activities" [("database", String "simple"), ("process_ids", toArray [productD]), ("collection", String collectionName)]
         either T.pack (const "") scored `shouldSatisfy` T.isInfixOf "Loaded databases: sample"
+
+    it "processes side by side are refused when none is named, as on the route" $ do
+        manager <- managerUnder LicenceUnstated
+        said <- traverse (reply manager "compare_family") [[], [("process_ids", toArray [])]]
+        map (either (T.isInfixOf "Name at least one process" . T.pack) (const False)) said `shouldBe` [True, True]
+
+    it "more processes side by side than one answer holds are refused, with the limit" $ do
+        manager <- managerUnder LicenceUnstated
+        said <- reply manager "compare_family" [("process_ids", toArray (replicate (maxFamily + 1) productD))]
+        either T.pack (const "") said `shouldSatisfy` T.isInfixOf (T.pack (show maxFamily))
   where
     toArray :: [Text] -> Value
     toArray = Array . foldMap (pure . String)

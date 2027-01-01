@@ -25,8 +25,8 @@ import Test.Hspec
 
 import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, recipesFromHandler, sheetOfRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
-import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFormulaCheck, tryRecipesH)
-import API.Types (FormulaCheckRequest (..), RecipesFromRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
+import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFamily, postFormulaCheck, tryRecipesH)
+import API.Types (FamilyRequest (..), FormulaCheckRequest (..), RecipesFromRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Database.Manager (DatabaseManager, addDatabase)
@@ -143,6 +143,12 @@ spec = do
             manager <- managerUnder inventoryKept
             replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)], callOn manager "get_recipe_lines" [], callOn manager "get_recipe_sheet" [("files", Object mempty)], callOn manager "propose_recipes" [("process_ids", toJSON [productD])]]
             map errorText replies `shouldBe` replicate 5 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
+
+        it "refuses processes side by side" $ do
+            manager <- managerUnder inventoryKept
+            reply <- callOn manager "compare_family" [("process_ids", toJSON [productD])]
+            errorText reply `shouldBe` Just "The licence of sample keeps the amounts of its exchanges to itself."
+            statusOf manager (postFamily "sample" (FamilyRequest [productD] Nothing)) `shouldReturn` Just 403
 
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept

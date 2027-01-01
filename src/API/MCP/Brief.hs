@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RecordWildCards #-}
 
 {- | The short form of the answers an assistant reads most, which a call over MCP
 gets unless it asks for the whole record with @verbose@. A whole process, or a whole panel, is written to be edited or
@@ -25,11 +26,14 @@ module API.MCP.Brief (
 
     -- * A change of a process model, tried
     briefTrial,
+
+    -- * Processes side by side
+    briefFamily,
 ) where
 
 import API.MCP.CategoryName (categoryKeys)
 import API.MCP.Enrich (overArray, overItems, overObject)
-import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..), RecipesTrialAPI (..), TrialMethodAPI (..), TriedProcessAPI (..), TriedScoreAPI (..), TriedStateAPI (..))
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..), FamilyAsked (..), FamilyComparison (..), FamilyFinding (..), FamilyQuestion (..), FamilyTable (..), LineOfFamily (..), LineOff (..), LineProportion (..), MeasuredAgainst (..), RecipesTrialAPI (..), TrialMethodAPI (..), TriedProcessAPI (..), TriedScoreAPI (..), TriedStateAPI (..))
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key (fromText)
 import qualified Data.Aeson.Key as Key
@@ -241,6 +245,30 @@ briefTrial trial =
 
     line :: ExchangeWithUnit -> Value
     line = overObject (without ["position"]) . briefLine WithoutComments
+
+{- | The processes and the questions, with the amounts of the lines that a question
+names. The others are counted: a family of ten furnaces has some two hundred.
+-}
+briefFamily :: FamilyComparison -> Value
+briefFamily family = overObject (KM.filter (not . statesNothing) . KM.insert "table" (maybe Null table (famTable family))) (toJSON family)
+  where
+    table :: FamilyTable -> Value
+    table held = overObject (KM.union (KM.fromList ["lines" .= listed, "linesNotListed" .= (length (ftaLines held) - length listed)])) (toJSON held)
+      where
+        listed :: [Value]
+        listed = [overObject (KM.insert "line" (toJSON rank)) (toJSON line) | (rank, line) <- zip [0 ..] (ftaLines held), rank `elem` named]
+
+        named :: [Int]
+        named = case ftaAsked held of
+            TooFewToAsk _ -> []
+            Asked questions -> map lofLine (concatMap linesIn questions)
+
+    linesIn :: FamilyQuestion -> [LineOfFamily]
+    linesIn FamilyQuestion{..} =
+        fqOnlyHere <> case fqFinding of
+            LinesOff TheProduct off -> lffLine <$> toList off
+            LinesOff (AnotherLine line) off -> line : (lffLine <$> toList off)
+            CannotTell line off -> line : (lprLine <$> toList off)
 
 {- | The impact categories by collection, each with the names that ask for it: a
 tool takes either in place of the identifier.

@@ -3403,6 +3403,45 @@ class Client:
             )
         )
 
+    def compare_family(
+        self,
+        process_ids: Sequence[str],
+        *,
+        unit: str | None = None,
+        db_name: str | None = None,
+    ) -> dict:
+        """Several processes of one database side by side, per one unit of
+        product, and the lines of one that do not follow the others::
+
+            table = client.compare_family(furnaces)["table"]
+            for question in table["asked"].get("questions", []):
+                name = table["processes"][question["process"]]["activityName"]
+                finding = question["finding"]
+                if finding["tag"] == "LinesOff":
+                    for off in finding["lines"]:
+                        print(name, off["line"]["flowName"], off["amount"], off["expected"])
+
+        ``expected`` is what the other processes would give that line. Where
+        the numbers do not say which of two lines is off, the tag is
+        ``CannotTell``, and each line has ``here`` and ``elsewhere``, its
+        proportion with the line in ``against``. It is a question, never an
+        error: read the source before correcting anything. Nothing is asked
+        of too few processes, and ``asked`` then says how many are ``needed``.
+
+        ``lines`` is every input, emission and other product, with the amount
+        of each process in the order of ``processes``, ``None`` where it has no
+        such line. ``unit`` is the one the products are put per: by default,
+        the one of the measure most of them share. ``setApart`` holds the
+        processes that are not in the table, with the reason; ``repeated``,
+        ``notFound`` and ``invalid`` the ids that are not either. ``table`` is
+        ``None`` when no process is left. Needs wire revision 171.
+        """
+        self._require_wire(171, "compare_family", engine_hint="0.22.0")
+        body: dict[str, Any] = {"processIds": list(process_ids)}
+        if unit is not None:
+            body["unit"] = unit
+        return self._call("compare_family", body=body, db_name=self._db(db_name))
+
     def explain_score_difference(
         self,
         process_id: str,

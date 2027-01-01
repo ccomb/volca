@@ -53,6 +53,7 @@ library
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
+                     , Data.Median
                      , Data.VisibleFiles
                      , Data.Validation
                      , Progress
@@ -63,6 +64,7 @@ library
                      , Service.Aggregate
                      , Service.Catalogue
                      , Service.Compare
+                     , Service.CompareFamily
                      , Service.CompareMethods
                      , Service.RecipeLines
                      , Service.ScoreDifference

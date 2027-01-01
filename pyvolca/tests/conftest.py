@@ -309,6 +309,14 @@ def fixture_spec() -> dict[str, Any]:
                     ],
                 },
             },
+            "/api/v1/db/{dbName}/family": {
+                "post": {
+                    "operationId": "compare_family",
+                    "parameters": [
+                        {"name": "dbName", "in": "path", "required": True, "schema": {"type": "string"}},
+                    ],
+                },
+            },
             "/api/v1/db/{dbName}/recipes/from": {
                 "post": {
                     "operationId": "propose_recipes",
