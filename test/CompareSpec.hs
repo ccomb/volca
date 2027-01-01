@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | Comparing two activities, and two versions of a database.
 
@@ -8,6 +9,11 @@ what the comparison must make of it.
 -}
 module CompareSpec (spec) where
 
+import Data.Aeson (FromJSON, Value, toJSON, withObject, (.:))
+import Data.Aeson.Key (fromText)
+import Data.Aeson.Types (parseMaybe)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -17,11 +23,13 @@ import qualified Data.UUID as UUID
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
+import API.MCP.Brief (briefFamily)
 import API.Types (
     ActivityComparison (..),
     ActivityMatch (..),
     ActivitySummary (..),
     AmbiguousActivities (..),
+    ApartReason (..),
     ChangeOutcome (..),
     ChangePresence (..),
     ChangedActivity (..),
@@ -31,11 +39,24 @@ import API.Types (
     ChosenUnit (..),
     DatabaseComparison (..),
     ExchangeChange (..),
+    FamilyAsked (..),
+    FamilyComparison (..),
+    FamilyFinding (..),
+    FamilyLine (..),
+    FamilyProcess (..),
+    FamilyQuestion (..),
+    FamilyTable (..),
+    LineAmounts (..),
     LineChange (..),
     LineMatch (..),
+    LineOfFamily (..),
+    LineOff (..),
+    LineProportion (..),
     LineRole (..),
+    MeasuredAgainst (..),
     PairRefusal (..),
     PairedActivities (..),
+    ProcessApart (..),
     Quantity (..),
     ScorePair (..),
     ScorePairs (..),
@@ -51,6 +72,7 @@ import API.Types (
 import Database (buildDatabaseWithMatrices)
 import Database.Author (AuthorContext (..), EditedActivity (..), ExchangeEdit, applyExchangeEdits, authoredActivityUUID)
 import Service.Compare (ProcessIn (..), Sides (..), applicableChanges, changesPresent, compareActivities, compareDatabases, limitComparison, pairRefusalSentence, resolveProcess, scorePairs, scoreUnits)
+import Service.CompareFamily (compareFamily)
 import TestHelpers (unitDef)
 import Types (
     Activity (..),
@@ -504,6 +526,148 @@ spec = describe "Service.Compare" $ do
             units <- scoreUnitsOf "kg" (producedIn kg ++ [row 1 heat "heat production" []]) ["no such process", pid 2 electricity, bareActivity, pid 1 electricity]
             (map suProcessId (susProcesses units), susNotFound units, susInvalid units) `shouldBe` ([pid 1 electricity], [pid 2 electricity], ["no such process", bareActivity])
 
+    describe "a family" $ do
+        let
+            -- Steel, concrete and concrete to landfill of furnaces of 50, 100, 300, 500 and 1000 kW.
+            furnaces = [(900, 4, 9600), (1500, 9, 21600), (3100, 2, 48000), (4400, 31, 74400), (7000, 55, 132000)]
+            furnaceOf (ofSteel, ofConcrete, ofLandfill) = [buys 90 steel ofSteel, buys 91 concrete ofConcrete, buys 92 landfill ofLandfill]
+            -- Twenty-four tonnes thrown away per cubic metre bought, against 2.4 elsewhere.
+            concreteAndLandfill at =
+                FamilyQuestion
+                    { fqProcess = at
+                    , fqInStep = 0
+                    , fqFinding = CannotTell (written 0 "concrete") (LineProportion (written 1 "concrete to landfill") 24000 2400 :| [])
+                    , fqOnlyHere = []
+                    }
+            written at name = LineOfFamily at name (Just name)
+            same n = replicate n [buys 90 steel 2, buys 91 concrete 3]
+            -- Lines that keep one proportion between them, and none with the product.
+            scaled n = [[buys 90 steel (2 * k), buys 91 concrete (3 * k), buys 92 landfill (4 * k), buys 93 cement (5 * k)] | k <- take n [1 ..]]
+            off q = case fqFinding q of
+                LinesOff _ lines' -> [(lofFlowName (lffLine l), lffAmount l, lffExpected l) | l <- NE.toList lines']
+                CannotTell _ _ -> []
+            untold q = case fqFinding q of
+                LinesOff _ _ -> Nothing
+                CannotTell against lines' -> Just (lofFlowName against, [(lofFlowName (lprLine l), lofNameHere (lprLine l), lprHere l, lprElsewhere l) | l <- NE.toList lines'])
+
+        it "asks about the two lines that kept one proportion in every other process" $ do
+            asked <- questionsOf (map furnaceOf furnaces)
+            asked `shouldBe` [concreteAndLandfill 2]
+
+        it "asks the same when a line is written twice" $ do
+            asked <- questionsOf [buys 90 steel 100 : furnaceOf (ofSteel - 100, ofConcrete, ofLandfill) | (ofSteel, ofConcrete, ofLandfill) <- furnaces]
+            asked `shouldBe` [concreteAndLandfill 2]
+
+        it "asks the same whatever the order of the processes" $ do
+            asked <- questionsOf (map furnaceOf [(7000, 55, 132000), (3100, 2, 48000), (900, 4, 9600), (4400, 31, 74400), (1500, 9, 21600)])
+            asked `shouldBe` [concreteAndLandfill 1]
+
+        it "asks the same of a line written with a minus sign" $ do
+            asked <- questionsOf [furnaceOf (ofSteel, ofConcrete, -ofLandfill) | (ofSteel, ofConcrete, ofLandfill) <- furnaces]
+            map untold asked `shouldBe` [Just ("concrete", [("concrete to landfill", Just "concrete to landfill", -24000, -2400)])]
+
+        it "does not take a line that changes sign for one that keeps its proportion" $ do
+            asked <- questionsOf [[buys 90 steel s] | s <- [1, -1, 1, 1, 5]]
+            length asked `shouldBe` 0
+
+        it "names the line that left the product, and the amount the others expect" $ do
+            asked <- questionsOf (same 4 ++ [[buys 90 steel 20, buys 91 concrete 3]])
+            asked `shouldBe` [FamilyQuestion 4 1 (LinesOff TheProduct (LineOff (written 1 "steel") 20 2 :| [])) []]
+
+        it "reads a treatment, whose product has a minus sign, as the others" $ do
+            family <- tableMaking [(-1, kg, [buys 90 steel s]) | s <- [2, 2, 2, 2, 20]]
+            asked <- asking family
+            map (\q -> (fqProcess q, off q)) asked `shouldBe` [(4, [("steel", 20, 2)])]
+
+        it "asks nothing of a difference that two processes share" $ do
+            asked <- questionsOf (same 3 ++ replicate 2 [buys 90 steel 20, buys 91 concrete 3])
+            length asked `shouldBe` 0
+
+        it "asks nothing where two processes differ from the others, each in its own way" $ do
+            asked <- questionsOf (same 4 ++ [[buys 90 steel 20, buys 91 concrete 3], [buys 90 steel 50, buys 91 concrete 3]])
+            length asked `shouldBe` 0
+
+        it "asks once for many lines off together" $ do
+            asked <- questionsOf (same 4 ++ [[buys 90 steel 20, buys 91 concrete 30]])
+            map off asked `shouldBe` [[("concrete", 30, 3), ("steel", 20, 2)]]
+
+        it "names the lines that only the process without a line has" $ do
+            asked <- questionsOf (same 4 ++ [[buys 91 concrete 3, buys 92 landfill 7]])
+            map (\q -> (off q, map lofFlowName (fqOnlyHere q))) asked `shouldBe` [([("steel", 0, 2)], ["concrete to landfill"])]
+
+        it "measures against a line that is there when most of them are absent" $ do
+            asked <- questionsOf (scaled 4 ++ [[buys 92 landfill 4]])
+            map untold asked `shouldBe` [Just ("concrete to landfill", [("cement", Nothing, 0, 1.25), ("concrete", Nothing, 0, 0.75), ("steel", Nothing, 0, 0.5)])]
+
+        it "takes the absent lines as one group, no larger here than the one that is there" $ do
+            asked <- questionsOf (scaled 4 ++ [[buys 92 landfill 4, buys 93 cement 5]])
+            map (\q -> (fqInStep q, untold q)) asked `shouldBe` [(1, Just ("cement", [("concrete", Nothing, 0, 0.6), ("steel", Nothing, 0, 0.4)]))]
+
+        it "takes an amount within one percent as the same" $ do
+            asked <- questionsOf [[buys 90 steel s] | s <- [1, 1.009, 1, 1.004, 1]]
+            length asked `shouldBe` 0
+
+        it "asks nothing below five processes, and still shows them" $ do
+            four <- tableOf (same 4)
+            (ftaAsked four, length (ftaLines four)) `shouldBe` (TooFewToAsk 5, 2)
+
+        it "reads kilograms and grams as one line" $ do
+            family <- tableOf ([[emits co2 kg 1] | _ <- [1 .. 4 :: Int]] ++ [[emits co2 gram 1000]])
+            map falAmounts (ftaLines family) `shouldBe` [InOneUnit "kg" (replicate 5 (Just 1))]
+            ftaAsked family `shouldBe` Asked []
+
+        it "shows a line whose units do not convert, and asks nothing of it" $ do
+            family <- tableOf ([[emits co2 kg 1] | _ <- [1 .. 4 :: Int]] ++ [[emits co2 item 1]])
+            map falAmounts (ftaLines family) `shouldBe` [UnitsApart (replicate 4 [Quantity 1 "kg"] ++ [[Quantity 1 "item"]])]
+            ftaAsked family `shouldBe` Asked []
+
+        it "tells a zero written from a line that is not there" $ do
+            family <- tableOf (same 3 ++ [[buys 90 steel 0, buys 91 concrete 3], [buys 91 concrete 3]])
+            map falAmounts (ftaLines family) `shouldBe` [InOneUnit "kg" (replicate 5 (Just 3)), InOneUnit "kg" (replicate 3 (Just 2) ++ [Just 0, Nothing])]
+
+        it "leaves out the place that ends a name, and only there" $ do
+            family <- tableOf [[buys 94 powerFR 1, buys 96 marketFR 1], [buys 95 powerCH 1, buys 97 marketCH 1]]
+            map falFlowName (ftaLines family) `shouldBe` ["Power", "Power {CH}| market", "Power {FR}| market"]
+
+        it "gives the name as the process writes it" $ do
+            asked <- questionsOf (replicate 4 [buys 94 powerFR 2, buys 90 steel 1] ++ [[buys 95 powerCH 20, buys 90 steel 1]])
+            [lffLine l | q <- asked, LinesOff _ lines' <- [fqFinding q], l <- NE.toList lines'] `shouldBe` [LineOfFamily 0 "Power" (Just "Power {CH}")]
+
+        it "puts everything per one unit of product" $ do
+            family <- tableMaking [(1000, kg, [buys 90 steel 2000]), (1, tonne, [buys 90 steel 2000])]
+            (ftaProductUnit family, map falAmounts (ftaLines family)) `shouldBe` ("kg", [InOneUnit "kg" [Just 2, Just 2]])
+            perTonne <- comparison (Just "tonne") [(1000, kg, [buys 90 steel 2000])]
+            fmap (map falAmounts . ftaLines) (famTable perTonne) `shouldBe` Just [InOneUnit "kg" [Just 2000]]
+
+        it "takes the measure most processes share, whatever their order" $ do
+            let sixth = (1, litre, [buys 90 steel 7])
+                five = replicate 5 (1, kg, [buys 90 steel 2])
+                apartOf = fmap (map papReason . famSetApart) . comparison Nothing
+            first <- apartOf (sixth : five)
+            lastOne <- apartOf (five ++ [sixth])
+            (first, lastOne) `shouldBe` ([NotPerOneUnit (DifferentMeasures "kg" "l")], [NotPerOneUnit (DifferentMeasures "kg" "l")])
+
+        it "sets apart a process with nothing of its product" $ do
+            family <- comparison Nothing [(1, kg, []), (0, kg, [])]
+            (map papReason (famSetApart family), length . ftaProcesses <$> famTable family) `shouldBe` ([ProductIsZero], Just 1)
+            nothing <- comparison Nothing [(0, kg, [])]
+            famTable nothing `shouldBe` Nothing
+
+        it "counts a process once, under the first id it is asked by" $ do
+            db <- familyDatabase [(1, kg, []), (1, kg, [])]
+            let family = compareFamily unitTable Nothing db [pid 1 heat, UUID.toText (uuid 2), pid 2 heat, pid 1 heat, pid 3 heat, "no such process"]
+            fmap (map fprProcessId . NE.toList . ftaProcesses) (famTable family) `shouldBe` Just [pid 1 heat, UUID.toText (uuid 2)]
+            (famRepeated family, famNotFound family, famInvalid family) `shouldBe` ([pid 1 heat, pid 2 heat], [pid 3 heat], ["no such process"])
+
+        it "gives an assistant the questions with the lines they name, and counts the others" $ do
+            family <- comparison Nothing ([(1, kg, [buys 90 steel 2, buys 91 concrete 3, buys 93 cement k]) | k <- [1, 4, 9, 16]] ++ [(1, kg, [buys 91 concrete 3, buys 92 landfill 7])])
+            let told :: (FromJSON a) => T.Text -> Maybe a
+                told key = parseMaybe (withObject "the answer" (\answer -> answer .: "table" >>= (.: fromText key))) (briefFamily family)
+                amountsOf = parseMaybe (withObject "a line" (\line -> (,) <$> line .: "flowName" <*> (line .: "amounts" >>= (.: "amounts")))) :: Value -> Maybe (T.Text, [Maybe Double])
+            (told "lines" >>= traverse amountsOf) `shouldBe` Just [("concrete to landfill", [Nothing, Nothing, Nothing, Nothing, Just 7]), ("steel", [Just 2, Just 2, Just 2, Just 2, Nothing])]
+            told "linesNotListed" `shouldBe` Just (2 :: Int)
+            told "asked" `shouldBe` fmap (toJSON . ftaAsked) (famTable family)
+
     it "a limit shortens the lists, never the counts" $ do
         c <- compareVersions [row 1 wheat "wheat production" [], row 4 rye "rye production" []] [row 1 wheat "wheat production" [], row 4 rye "rye production" [], row 2 barley "barley production" [], row 3 oat "oat production" []]
         let limited = limitComparison 1 c
@@ -513,6 +677,42 @@ spec = describe "Service.Compare" $ do
 -- ---------------------------------------------------------------------------
 -- Fixtures
 -- ---------------------------------------------------------------------------
+
+-- | A family of processes that each make one kilogram of heat, with these lines.
+tableOf :: [[Exchange]] -> IO FamilyTable
+tableOf = tableMaking . map (1,kg,)
+
+questionsOf :: [[Exchange]] -> IO [FamilyQuestion]
+questionsOf lines' = tableOf lines' >>= asking
+
+asking :: FamilyTable -> IO [FamilyQuestion]
+asking family = case ftaAsked family of
+    Asked questions -> pure questions
+    TooFewToAsk needed -> fail ("nothing asked below " <> show needed)
+
+-- | A family of processes that make this amount of heat, in this unit, with these lines.
+tableMaking :: [(Double, Unit, [Exchange])] -> IO FamilyTable
+tableMaking made = comparison Nothing made >>= maybe (fail "no process left to show") pure . famTable
+
+comparison :: Maybe Text -> [(Double, Unit, [Exchange])] -> IO FamilyComparison
+comparison unit made = (\db -> compareFamily unitTable unit db [pid n heat | (n, _) <- zip [1 ..] made]) <$> familyDatabase made
+
+familyDatabase :: [(Double, Unit, [Exchange])] -> IO Database
+familyDatabase made = database (suppliers ++ [(row n heat "heat production" lines'){rowAmount = amount, rowUnit = unit} | (n, (amount, unit, lines')) <- zip [1 ..] made])
+  where
+    suppliers :: [Row]
+    suppliers = zipWith (\n flow -> row n flow "production" []) [90 ..] [steel, concrete, landfill, cement, powerFR, powerCH, marketFR, marketCH]
+
+steel, concrete, landfill, cement, powerFR, powerCH, marketFR, marketCH, heat :: TechnosphereFlow
+steel = productFlow 800 "steel"
+concrete = productFlow 801 "concrete"
+landfill = productFlow 802 "concrete to landfill"
+cement = productFlow 803 "cement"
+powerFR = productFlow 804 "Power {FR}"
+powerCH = productFlow 805 "Power {CH}"
+marketFR = productFlow 806 "Power {FR}| market"
+marketCH = productFlow 807 "Power {CH}| market"
+heat = productFlow 808 "heat"
 
 -- | Added, removed, changed, ambiguous, unchanged.
 counts :: DatabaseComparison -> (Int, Int, Int, Int, Int)

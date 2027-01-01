@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 170** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 171** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -726,6 +726,34 @@ location from the same kind of activity. Each changed pair says which
 in ``matched_on``, and a key several activities answer to is listed in
 ``ambiguous`` rather than paired. ``limit`` keeps the first entries of
 each list; the counts always cover them all.
+
+##### `Client.compare_family(process_ids: Sequence[str], *, unit: str | None = None, db_name: str | None = None) -> dict`
+
+Several processes of one database side by side, per one unit of
+product, and the lines of one that do not follow the others::
+
+    table = client.compare_family(furnaces)["table"]
+    for question in table["asked"].get("questions", []):
+        name = table["processes"][question["process"]]["activityName"]
+        finding = question["finding"]
+        if finding["tag"] == "LinesOff":
+            for off in finding["lines"]:
+                print(name, off["line"]["flowName"], off["amount"], off["expected"])
+
+``expected`` is what the other processes would give that line. Where
+the numbers do not say which of two lines is off, the tag is
+``CannotTell``, and each line has ``here`` and ``elsewhere``, its
+proportion with the line in ``against``. It is a question, never an
+error: read the source before correcting anything. Nothing is asked
+below five processes, and ``asked`` then says how many are ``needed``.
+
+``lines`` is every input, emission and other product, with the amount
+of each process in the order of ``processes``, ``None`` where it has no
+such line. ``unit`` is the one the products are put per: by default,
+the one of the measure most of them share. ``setApart`` holds the
+processes that are not in the table, with the reason; ``repeated``,
+``notFound`` and ``invalid`` the ids that are not either. ``table`` is
+``None`` when no process is left. Needs wire revision 171.
 
 ##### `Client.compare_method_collections(collection: str, other_collection: str, *, pairs: list[str] | None = None, category: str | None = None, limit: int | None = None) -> dict`
 

@@ -190,6 +190,11 @@ spec = do
         either T.pack (const "") said `shouldSatisfy` T.isInfixOf "Loaded databases: sample"
         scored <- reply manager "score_activities" [("database", String "simple"), ("process_ids", toArray [productD]), ("collection", String collectionName)]
         either T.pack (const "") scored `shouldSatisfy` T.isInfixOf "Loaded databases: sample"
+
+    it "processes side by side are refused when none is named, as on the route" $ do
+        manager <- managerUnder LicenceUnstated
+        said <- traverse (reply manager "compare_family") [[], [("process_ids", toArray [])]]
+        map (either (T.isInfixOf "name at least one process" . T.pack) (const False)) said `shouldBe` [True, True]
   where
     toArray :: [Text] -> Value
     toArray = Array . foldMap (pure . String)

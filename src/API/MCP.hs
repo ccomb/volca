@@ -68,7 +68,7 @@ import Impact.Substances (SubstanceContribution (..), bySubstance, substanceComp
 import qualified API.BatchImpacts as BI
 import API.DatabaseHandlers (activitiesReportToAPI, askedFrom, askedSheet, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesToAPI, writeReportToAPI)
 import API.JsonOptions (parseClosed)
-import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses, briefTrial)
+import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefFamily, briefPanel, briefProcesses, briefTrial)
 import API.MCP.CategoryName (categoryNamed)
 import API.MCP.Columnar (Detail (..), Projection (..), resolveSingleScoringSet, toColumnarBatch)
 import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHintByName, characterizationPath, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
@@ -96,6 +96,7 @@ import qualified Search.Normalize as Normalize
 import qualified Service
 import qualified Service.Aggregate as Agg
 import qualified Service.Compare as Compare
+import Service.CompareFamily (compareFamily)
 import qualified Service.CompareMethods as CompareMethods
 import Service.RecipeLines (recipeLinesOf)
 import SharedSolver (SharedSolver, computeInventoryMatrixWithDepsCached)
@@ -1783,6 +1784,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.CompareImpacts -> callCompareImpacts dbManager rid args
     R.CompareActivities -> withDb dbManager rid args $ callCompareActivities dbManager rid args
     R.ExplainScoreDifference -> callExplainScoreDifference dbManager mHosting rid args
+    R.CompareFamily -> withDb dbManager rid args $ callCompareFamily dbManager rid args
     R.CompareDatabases -> withDb dbManager rid args $ callCompareDatabases dbManager rid args
     R.CompareMethodCollections -> callCompareMethodCollections dbManager rid args
     R.ProfileMethodCollection -> callProfileMethodCollection dbManager rid args
@@ -2978,6 +2980,19 @@ callCompareActivities dbManager rid args (db, _) = runTool rid $ do
                 <$> Compare.resolveProcess db processId
                 <*> Compare.resolveProcess otherDb otherProcessId
     pure $ toolSuccessJson rid (toJSON (Compare.compareActivities sides))
+
+callCompareFamily :: DatabaseManager -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
+callCompareFamily dbManager rid args (db, _) = runTool rid $ do
+    processIds <- except (parseArrayArg "process_ids" (Just noneNamed) args)
+    when (null processIds) (throwE noneNamed)
+    unit <- except (optionalText "unit" args)
+    brief <- except (briefAsked args)
+    units <- liftIO (DM.getMergedUnitConfig dbManager)
+    let family = compareFamily units unit db processIds
+    pure (toolSuccessJson rid (if brief then briefFamily family else toJSON family))
+  where
+    noneNamed :: Text
+    noneNamed = "name at least one process in 'process_ids'"
 
 callCompareDatabases :: DatabaseManager -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
 callCompareDatabases dbManager rid args (db, _) = runTool rid $ do

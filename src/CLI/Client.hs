@@ -207,6 +207,9 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         Database (DbRecipesLines db process) -> do
             requireEngineWire mgr rc 170 "recipes lines"
             apiGet mgr rc (dbPath db ++ "/recipes/lines" ++ buildQuery [("process_id", Just (T.unpack process))]) >>= output fmt jp
+        Database (DbFamily db processIds unit) -> do
+            requireEngineWire mgr rc 171 "family"
+            apiPost mgr rc (dbPath db ++ "/family") (object (["processIds" .= processIds] <> ["unit" .= named | Just named <- [unit]])) >>= output fmt jp
         Database (DbRecipesTry at moved collection) -> do
             requireEngineWire mgr rc 170 "recipes try"
             files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack

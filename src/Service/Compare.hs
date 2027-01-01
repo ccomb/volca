@@ -68,6 +68,14 @@ module Service.Compare (
     pairLines,
     perBaseUnit,
 
+    -- * Lines and units, for several processes at once
+    LineKey,
+    sameNameKey,
+    stripGeoSuffix,
+    referenceProduct,
+    unitDefinition,
+    onto,
+
     -- * The cascade, for other comparisons
     Cascade (..),
     Rung (..),
@@ -85,7 +93,7 @@ import qualified Data.List as L
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -366,6 +374,10 @@ lineKey :: LineMatch -> LineGroup -> Maybe LineKey
 lineKey SameFlow line = Just (ByFlow (lgFlowId line) (lgRole line))
 lineKey SameFlowName line = (\name -> ByFlowName name (lgCompartment line) (lgRole line)) <$> lgNameKey line
 lineKey SameSupplier line = (\maker -> ByMaker maker (lgRole line)) <$> soleMaker line
+
+-- | What makes the lines of several processes one: the name of their flow, or the flow itself when it has none.
+sameNameKey :: LineGroup -> LineKey
+sameNameKey line = fromMaybe (ByFlow (lgFlowId line) (lgRole line)) (lineKey SameFlowName line)
 
 compareLines :: Sides [LineGroup] -> [LineVerdict]
 compareLines sides =
@@ -943,9 +955,13 @@ pairRefusalSentence (ZeroFactor unit) = unit <> " is worth zero in the unit tabl
 
 -- | The unit a process's score is per: the one its database registers for its reference product.
 referenceUnit :: ProcessIn -> Either PairRefusal Text
-referenceUnit p = do
+referenceUnit = fmap qtyUnit . referenceProduct
+
+-- | The reference product of a process, as its source writes its amount.
+referenceProduct :: ProcessIn -> Either PairRefusal Quantity
+referenceProduct p = do
     reference <- maybe (Left NoReferenceProduct) Right (L.find exchangeIsReference (nonPlainExchanges (inActivity p)))
-    maybe (Left UnregisteredUnit) (Right . unitName) (getUnitForExchange (dbUnits (inDatabase p)) reference)
+    maybe (Left UnregisteredUnit) (Right . Quantity (exchangeAmount reference) . unitName) (getUnitForExchange (dbUnits (inDatabase p)) reference)
 
 unitDefinition :: UnitConfig -> Text -> Either PairRefusal UnitDef
 unitDefinition units unit = case readUnit units unit of

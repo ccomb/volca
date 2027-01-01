@@ -32,8 +32,8 @@ import Test.Hspec
 import API.DatabaseHandlers (recipesFromHandler)
 import API.MCP (Era (..), mcpApp, modernVersion, toolUses)
 import qualified API.Resources as R
-import API.Routes (getActivityComparison, getActivityInventory)
-import API.Types (RecipesFromRequest (..))
+import API.Routes (getActivityComparison, getActivityInventory, postFamily)
+import API.Types (FamilyRequest (..), RecipesFromRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Data.JournalFile (Author (..))
@@ -188,6 +188,13 @@ spec = do
             _ <- runLogged manager lg Nothing (getActivityComparison "root" rootPid (Just (processIdToText dependency 0)) (Just "dep"))
             map (\l -> (ulKind l, ulDatabase l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Comparing, "dep"), (Comparing, "root")]
+
+        it "counts the processes put side by side, and not the ids that name none" $ do
+            manager <- managerDeclaring (Just ecoinvent)
+            lg <- newUsageLog
+            _ <- runLogged manager lg Nothing (postFamily "root" (FamilyRequest [rootPid, rootPid, "not-a-process"] Nothing))
+            map (\l -> (ulKind l, ulDatabase l, ulProcess l)) . upLines <$> readUsage lg 0
+                `shouldReturn` [(Comparing, "root", ProcessKey rootPid)]
 
         it "counts the processes a family is made of in the database they are read from, by the route as by the tool" $ do
             manager <- managerDeclaring (Just ecoinvent)
