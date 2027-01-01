@@ -25,8 +25,8 @@ import Test.Hspec
 
 import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, recipesFromHandler, sheetOfRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
-import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFamily, postFormulaCheck, tryRecipesH)
-import API.Types (FamilyRequest (..), FormulaCheckRequest (..), RecipesFromRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..))
+import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, getRecipeLines, postFormulaCheck, postVariants, tryRecipesH)
+import API.Types (FormulaCheckRequest (..), RecipesFromRequest (..), RecipesSheetRequest (..), RecipesTryRequest (..), RecipesWriteRequest (..), VariantsRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Database.Manager (DatabaseManager, addDatabase)
@@ -146,9 +146,9 @@ spec = do
 
         it "refuses processes side by side" $ do
             manager <- managerUnder inventoryKept
-            reply <- callOn manager "compare_family" [("process_ids", toJSON [productD])]
+            reply <- callOn manager "compare_variants" [("process_ids", toJSON [productD])]
             errorText reply `shouldBe` Just "The licence of sample keeps the amounts of its exchanges to itself."
-            statusOf manager (postFamily "sample" (FamilyRequest [productD] Nothing)) `shouldReturn` Just 403
+            statusOf manager (postVariants "sample" (VariantsRequest [productD] Nothing)) `shouldReturn` Just 403
 
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept
@@ -208,7 +208,7 @@ spec = do
             statusOf manager (sheetOfRecipesHandler "sample" (RecipesSheetRequest M.empty Nothing Nothing Nothing)) `shouldReturn` Just 403
             statusOf manager (recipesFromHandler "sample" (RecipesFromRequest (NE.singleton productD) Nothing)) `shouldReturn` Just 403
 
-        it "refuses a family made of the processes of another database that keeps its inventory" $ do
+        it "refuses variants made of the processes of another database that keeps its inventory" $ do
             manager <- managerUnder LicenceUnstated
             addDatabase manager sampleConfig{dcName = "kept", dcLicence = inventoryKept}
             statusOf manager (recipesFromHandler "sample" (RecipesFromRequest (NE.singleton productD) (Just "kept"))) `shouldReturn` Just 403

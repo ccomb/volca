@@ -49,7 +49,7 @@ import Impact.Substances (substancesNamed)
 import MonteCarlo (largestExactInteger, maxIterations)
 import Network.HTTP.Types.Method (StdMethod (..))
 import ReducedModel (maxProcesses)
-import Service.CompareFamily (askedFrom, maxFamily)
+import Service.CompareVariants (askedFrom, maxVariants)
 import Types (Permission (..))
 import Usage (UsageKind (..))
 
@@ -146,7 +146,7 @@ data Resource
     | CountSearchMatches
     | CompareImpacts
     | CompareActivities
-    | CompareFamily
+    | CompareVariants
     | ExplainScoreDifference
     | CompareDatabases
     | CompareMethodCollections
@@ -275,7 +275,7 @@ resourceMutates r = case r of
     CountSearchMatches -> False
     CompareImpacts -> False
     CompareActivities -> False
-    CompareFamily -> False
+    CompareVariants -> False
     ExplainScoreDifference -> False
     CompareDatabases -> False
     CompareMethodCollections -> False
@@ -333,7 +333,7 @@ resourceNeeds r = case r of
     GetSupplyChain -> Just ReadInventory
     GetConsumers -> Just ReadInventory
     CompareActivities -> Just ReadInventory
-    CompareFamily -> Just ReadInventory
+    CompareVariants -> Just ReadInventory
     -- A side whose licence keeps its lines is given as its score alone.
     ExplainScoreDifference -> Nothing
     CompareDatabases -> Just ReadInventory
@@ -455,7 +455,7 @@ resourceUsage r = case r of
     GetScoreContributingActivities -> Just Contributing
     CompareImpacts -> Just Comparing
     CompareActivities -> Just Comparing
-    CompareFamily -> Just Comparing
+    CompareVariants -> Just Comparing
     ExplainScoreDifference -> Just Scoring
     -- A whole database against another, no process asked about.
     CompareDatabases -> Nothing
@@ -577,7 +577,7 @@ apiPath r = case r of
     CountSearchMatches -> Just (GET, ["db", "{dbName}", "search-counts"])
     CompareImpacts -> Nothing -- MCP-only audit tool: cross-DB diff, no canonical HTTP route
     CompareActivities -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "compare"])
-    CompareFamily -> Just (POST, ["db", "{dbName}", "family"])
+    CompareVariants -> Just (POST, ["db", "{dbName}", "variants"])
     ExplainScoreDifference -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "score-difference"])
     CompareDatabases -> Just (GET, ["db", "{dbName}", "compare"])
     CompareMethodCollections -> Just (GET, ["method-collections", "{collection}", "compare"])
@@ -674,7 +674,7 @@ mcpName r = case r of
     CountSearchMatches -> "count_search_matches"
     CompareImpacts -> "compare_impacts"
     CompareActivities -> "compare_activities"
-    CompareFamily -> "compare_family"
+    CompareVariants -> "compare_variants"
     ExplainScoreDifference -> "explain_score_difference"
     CompareDatabases -> "compare_databases"
     CompareMethodCollections -> "compare_method_collections"
@@ -1168,13 +1168,13 @@ description r = case r of
         \1e-9; units by name. 'summary': differing activity name, location, \
         \product name, allocation share, description, stated dates; product amount \
         \by its reference line. Nothing listed: same content."
-    CompareFamily ->
+    CompareVariants ->
         "LCA / ACV: put several processes of one database side by side, such as one \
         \product in several countries or sizes, per one unit of product, and ask about \
         \the lines that keep one proportion in all the others and not in one. Needs "
             <> T.pack (show askedFrom)
             <> " processes to ask, takes "
-            <> T.pack (show maxFamily)
+            <> T.pack (show maxVariants)
             <> " at most. A question is never an error: read the source before \
                \correcting. 'questions': process (its rank in processes, from 0); finding, \
                \'LinesOff' (amount here, expected from the others) or 'CannotTell' (the \
@@ -1461,8 +1461,8 @@ description r = case r of
         \files no such flow at (the answer lists those it does), a flow of a database this one depends on (correct it there), \
         \databases read from the engine's configuration."
     GetRecipes ->
-        "The process model of a database: the recipes and tables it makes a family \
-        \of processes from, file by file, with what a write of the same files would \
+        "The process model of a database: the recipes and tables it makes \
+        \variants of processes from, file by file, with what a write of the same files would \
         \do now. Answer: files, ready (what a write would make), blocked (what is \
         \not made, by reason), uncounted (lines that give nothing, and why), lost, \
         \elsewhere and several (suppliers no longer where they were found), \
@@ -1496,7 +1496,7 @@ description r = case r of
         \its database in suppliers.csv; refusals, what would refuse the write. try_recipes gives the \
         \scores."
     ProposeRecipes ->
-        "Make a family of processes already written: the files of a process model \
+        "Make processes already written into variants: the files of a process model \
         \that makes each of them as it is, what they share written once and the rest \
         \in a row for each. They must make one same amount of product. One written \
         \here becomes a variant; one read from the files of the database, or of \
@@ -1504,10 +1504,10 @@ description r = case r of
         \database, its copy waits for another name or place. Answer: files and takeOver, to give \
         \as they are to try_recipes, then to write_recipes (take_over); unstated, by \
         \process, what the files do not say of it. Nothing is written. To add a \
-        \process to the family, add a row to its table."
+        \variant, add a row to the table."
     WriteRecipes ->
         T.concat
-            [ "LCA / ACV: make a family of processes from a table: one recipe, one \
+            [ "LCA / ACV: make the variants of a process from a table: one recipe, one \
               \process per row, computed again at each change of a figure. For a few \
               \processes unlike each other, create_activities. If the database has a \
               \model, read it first (get_recipes): a file sent replaces the one of its \
@@ -2196,7 +2196,7 @@ params r = case r of
         , Param "other_process_id" "string" Required "Process ID of the process to compare against (activityUUID_productUUID format)"
         , Param "other_database" "string" Optional "Loaded database holding that process, when it is not this one"
         ]
-    CompareFamily ->
+    CompareVariants ->
         [ pDatabase
         , Param "process_ids" "array" Required ("The processes to put side by side, by process_id. " <> T.pack (show askedFrom) <> " at least to be asked anything.")
         , Param "unit" "string" Optional "Unit of product to put the amounts per, such as kg. By default, the one of the measure most of the processes share; the others are set apart."
@@ -2352,8 +2352,8 @@ params r = case r of
         ]
     ProposeRecipes ->
         [ pDatabase
-        , Param "process_ids" "array" Required "The processes to make a family of, by process_id."
-        , Param "other_database" "string" Optional "The database these processes are in, when it is not the one to write the family in. They stay there as they are."
+        , Param "process_ids" "array" Required "The processes to make into variants, by process_id."
+        , Param "other_database" "string" Optional "The database these processes are in, when it is not the one to write the variants in. They stay there as they are."
         ]
     WriteRecipes ->
         [ pDatabase

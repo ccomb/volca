@@ -629,7 +629,7 @@ planRecipesSpec = do
             rtWarnings told `shouldBe` ["A write of these files would be refused: chain.csv: altitude is read by no recipe"]
             M.size (rtBlocked told) `shouldBe` 1
     describe "the sheet of files that are not written" $ do
-        it "computes the lines of a family that no database has yet, its suppliers in words" $ do
+        it "computes the lines of variants that no database has yet, its suppliers in words" $ do
             sheet <- sheeting (beside emptyDb) sentFiles
             M.map svMade (shVariants sheet) `shouldBe` M.fromList [(one, False) | one <- [farmIn, farmTr, ginningIn, ginningTr]]
             [line | one <- [farmIn, farmTr, ginningIn], (line, Left _) <- linesOfSheet one sheet] `shouldBe` []

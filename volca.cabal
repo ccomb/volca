@@ -64,7 +64,7 @@ library
                      , Service.Aggregate
                      , Service.Catalogue
                      , Service.Compare
-                     , Service.CompareFamily
+                     , Service.CompareVariants
                      , Service.CompareMethods
                      , Service.RecipeLines
                      , Service.ScoreDifference

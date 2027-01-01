@@ -263,7 +263,7 @@ spec = do
 
     describe "resourceNeeds" $ do
         it "asks the inventory of an operation answering with exchange amounts" $
-            map resourceNeeds [GetInventory, GetSupplyChain, GetConsumers, CompareActivities, CompareFamily, GetPathTo, GetGapReport, GetQualityReport] `shouldBe` replicate 8 (Just ReadInventory)
+            map resourceNeeds [GetInventory, GetSupplyChain, GetConsumers, CompareActivities, CompareVariants, GetPathTo, GetGapReport, GetQualityReport] `shouldBe` replicate 8 (Just ReadInventory)
 
         it "asks the detailed scores of an operation answering with what weighs in a score" $
             map resourceNeeds [GetContributingFlows, GetScoreContributingActivities, CompareImpacts, ComputeSensitivity] `shouldBe` replicate 4 (Just SeeDetailedScores)

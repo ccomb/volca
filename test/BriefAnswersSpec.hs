@@ -23,7 +23,7 @@ import API.Routes (CollectionAsk (..))
 import Database.Manager (DatabaseManager (..))
 import FlowContributionSpec (collectionName, managerUnder, methodIdText, payloadOf, productD)
 import Method.Types (Method (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits, noPackageFlows)
-import Service.CompareFamily (maxFamily)
+import Service.CompareVariants (maxVariants)
 import Types (Licence (..))
 import Usage (anonymous)
 
@@ -194,13 +194,13 @@ spec = do
 
     it "processes side by side are refused when none is named, as on the route" $ do
         manager <- managerUnder LicenceUnstated
-        said <- traverse (reply manager "compare_family") [[], [("process_ids", toArray [])]]
+        said <- traverse (reply manager "compare_variants") [[], [("process_ids", toArray [])]]
         map (either (T.isInfixOf "Name at least one process" . T.pack) (const False)) said `shouldBe` [True, True]
 
     it "more processes side by side than one answer holds are refused, with the limit" $ do
         manager <- managerUnder LicenceUnstated
-        said <- reply manager "compare_family" [("process_ids", toArray (replicate (maxFamily + 1) productD))]
-        either T.pack (const "") said `shouldSatisfy` T.isInfixOf (T.pack (show maxFamily))
+        said <- reply manager "compare_variants" [("process_ids", toArray (replicate (maxVariants + 1) productD))]
+        either T.pack (const "") said `shouldSatisfy` T.isInfixOf (T.pack (show maxVariants))
   where
     toArray :: [Text] -> Value
     toArray = Array . foldMap (pure . String)

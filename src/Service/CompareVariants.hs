@@ -34,7 +34,7 @@ that is a question, never an error: the numbers alone do not say.
   process would be scored: a process that uses some of its own product is not
   corrected for it.
 -}
-module Service.CompareFamily (compareFamily, familyRefusal, maxFamily, askedFrom, answeredFor) where
+module Service.CompareVariants (compareVariants, variantsRefusal, maxVariants, askedFrom, answeredFor) where
 
 import Control.Monad (mfilter)
 import Data.Bifunctor (first)
@@ -52,15 +52,8 @@ import qualified Data.Text as T
 
 import API.Types (
     ApartReason (..),
-    FamilyAsked (..),
-    FamilyComparison (..),
-    FamilyFinding (..),
-    FamilyLine (..),
-    FamilyProcess (..),
-    FamilyQuestion (..),
-    FamilyTable (..),
     LineAmounts (..),
-    LineOfFamily (..),
+    LineOfVariants (..),
     LineOff (..),
     LineProportion (..),
     LineRole (..),
@@ -68,6 +61,13 @@ import API.Types (
     PairRefusal,
     ProcessApart (..),
     Quantity (..),
+    QuestionsAsked (..),
+    VariantsComparison (..),
+    VariantsFinding (..),
+    VariantsLine (..),
+    VariantsProcess (..),
+    VariantsQuestion (..),
+    VariantsTable (..),
  )
 import Data.Median (median)
 import Service (ReferenceProductInfo (rpName), ServiceError, referenceProductOf)
@@ -89,7 +89,7 @@ data Making = Making
 
 -- | A process of the table, its lines per one unit of its product.
 data Member = Member
-    { mbProcess :: FamilyProcess
+    { mbProcess :: VariantsProcess
     , mbLines :: M.Map LineKey Written
     }
 
@@ -103,38 +103,38 @@ data Written = Written
 with their number: several hundred unlike processes keep the engine busy for
 seconds, and nobody reads that many columns.
 -}
-maxFamily :: Int
-maxFamily = 200
+maxVariants :: Int
+maxVariants = 200
 
 -- | The fewest processes a question is asked from.
 askedFrom :: Int
 askedFrom = 5
 
 -- | Why these processes cannot be put side by side, for a caller that names them under this key.
-familyRefusal :: Text -> [Text] -> Maybe Text
-familyRefusal key processIds
+variantsRefusal :: Text -> [Text] -> Maybe Text
+variantsRefusal key processIds
     | null processIds = Just ("Name at least one process in '" <> key <> "'")
-    | asked > maxFamily = Just (T.pack (show asked) <> " processes in '" <> key <> "': at most " <> T.pack (show maxFamily) <> " are put side by side")
+    | asked > maxVariants = Just (T.pack (show asked) <> " processes in '" <> key <> "': at most " <> T.pack (show maxVariants) <> " are put side by side")
     | otherwise = Nothing
   where
     asked :: Int
     asked = length processIds
 
 -- | The ids that named a process, whether it is in the table or not.
-answeredFor :: FamilyComparison -> [Text]
-answeredFor FamilyComparison{..} = foldMap (map fprProcessId . toList . ftaProcesses) famTable ++ map papProcessId famSetApart ++ famRepeated
+answeredFor :: VariantsComparison -> [Text]
+answeredFor VariantsComparison{..} = foldMap (map vprProcessId . toList . vtbProcesses) vcmTable ++ map papProcessId vcmSetApart ++ vcmRepeated
 
 {- | The asked processes of a database side by side, per one unit of product:
 the given one, or else the measure that most of them share, the first on a tie.
 -}
-compareFamily :: UnitConfig -> Maybe Text -> Database -> [Text] -> FamilyComparison
-compareFamily units wanted db processIds =
-    FamilyComparison
-        { famTable = table
-        , famSetApart = makingNothing ++ ofAnotherMeasure
-        , famRepeated = concatMap (map fdProcessId . NE.tail) found
-        , famNotFound = [processId | (processId, Left err) <- attempts, namesNothing err]
-        , famInvalid = [processId | (processId, Left err) <- attempts, not (namesNothing err)]
+compareVariants :: UnitConfig -> Maybe Text -> Database -> [Text] -> VariantsComparison
+compareVariants units wanted db processIds =
+    VariantsComparison
+        { vcmTable = table
+        , vcmSetApart = makingNothing ++ ofAnotherMeasure
+        , vcmRepeated = concatMap (map fdProcessId . NE.tail) found
+        , vcmNotFound = [processId | (processId, Left err) <- attempts, namesNothing err]
+        , vcmInvalid = [processId | (processId, Left err) <- attempts, not (namesNothing err)]
         }
   where
     attempts :: [(Text, Either ServiceError ProcessIn)]
@@ -147,7 +147,7 @@ compareFamily units wanted db processIds =
     making :: [Making]
     (makingNothing, making) = partitionEithers (map (makingOf . NE.head) found)
 
-    table :: Maybe FamilyTable
+    table :: Maybe VariantsTable
     (ofAnotherMeasure, table) = case NE.nonEmpty making of
         Nothing -> ([], Nothing)
         Just some ->
@@ -183,7 +183,7 @@ memberPer units productUnit Making{maFound = one@Found{..}, maProduct = made} = 
     member :: Double -> Member
     member factor =
         Member
-            { mbProcess = FamilyProcess fdProcessId (activityName (inActivity fdProcess)) (activityLocation (inActivity fdProcess)) productName made
+            { mbProcess = VariantsProcess fdProcessId (activityName (inActivity fdProcess)) (activityLocation (inActivity fdProcess)) productName made
             , mbLines = M.fromListWith (flip added) [(sameNameKey line, Written line{lgAmounts = M.map perOne (lgAmounts line)} (NE.singleton (lgFlowName line))) | line <- linesOf fdProcess, not (isProduct (lgRole line))]
             }
       where
@@ -211,13 +211,13 @@ isProduct = \case
 -- The table
 -- ---------------------------------------------------------------------------
 
-tableOf :: UnitConfig -> Text -> NonEmpty Member -> FamilyTable
+tableOf :: UnitConfig -> Text -> NonEmpty Member -> VariantsTable
 tableOf units productUnit members =
-    FamilyTable
-        { ftaProductUnit = productUnit
-        , ftaProcesses = mbProcess <$> members
-        , ftaLines = map rwLine rows
-        , ftaAsked = if NE.length members < askedFrom then TooFewToAsk askedFrom else Asked (concat (zipWith (questionsOn rows) [0 ..] (toList members)))
+    VariantsTable
+        { vtbProductUnit = productUnit
+        , vtbProcesses = mbProcess <$> members
+        , vtbLines = map rwLine rows
+        , vtbAsked = if NE.length members < askedFrom then TooFewToAsk askedFrom else Asked (concat (zipWith (questionsOn rows) [0 ..] (toList members)))
         }
   where
     rows :: [Row]
@@ -227,20 +227,20 @@ tableOf units productUnit members =
 data Row = Row
     { rwRank :: Int
     , rwKey :: LineKey
-    , rwLine :: FamilyLine
+    , rwLine :: VariantsLine
     }
 
 -- | By role, then by name.
 rowsOf :: UnitConfig -> NonEmpty Member -> [Row]
-rowsOf units members = zipWith (\rank (key, line) -> Row rank key line) [0 ..] (L.sortOn (falRole . snd) (M.toList (M.mapWithKey lineOf (wrSum <$> M.unions (mbLines <$> members)))))
+rowsOf units members = zipWith (\rank (key, line) -> Row rank key line) [0 ..] (L.sortOn (vlnRole . snd) (M.toList (M.mapWithKey lineOf (wrSum <$> M.unions (mbLines <$> members)))))
   where
-    lineOf :: LineKey -> LineGroup -> FamilyLine
+    lineOf :: LineKey -> LineGroup -> VariantsLine
     lineOf key line =
-        FamilyLine
-            { falFlowName = stripGeoSuffix (lgFlowName line)
-            , falCompartment = lgCompartment line
-            , falRole = lgRole line
-            , falAmounts = amountsOf units [lgAmounts . wrSum <$> M.lookup key (mbLines member) | member <- toList members]
+        VariantsLine
+            { vlnFlowName = stripGeoSuffix (lgFlowName line)
+            , vlnCompartment = lgCompartment line
+            , vlnRole = lgRole line
+            , vlnAmounts = amountsOf units [lgAmounts . wrSum <$> M.lookup key (mbLines member) | member <- toList members]
             }
 
 -- | In the first unit met, when every amount converts into it.
@@ -258,37 +258,37 @@ amountsOf units cells = case listToMaybe (concatMap M.keys (catMaybes cells)) of
 
 -- | A line that every process has but perhaps the one set aside, where a line that is absent is zero.
 data Followed = Followed
-    { foLine :: LineOfFamily
+    { foLine :: LineOfVariants
     , foHere :: Double
     , foElsewhere :: NonEmpty Double
     }
 
 -- | What to ask about the process at this rank, set aside from the others.
-questionsOn :: [Row] -> Int -> Member -> [FamilyQuestion]
+questionsOn :: [Row] -> Int -> Member -> [VariantsQuestion]
 questionsOn rows rank member = mapMaybe asks (offProduct withProduct : map offAnother (gathered keepProportion others))
   where
     beside :: [Followed]
-    beside = [Followed (named row) here elsewhere | row <- rows, InOneUnit _ amounts <- [falAmounts (rwLine row)], (before, here : after) <- [splitAt rank (map (fromMaybe 0) amounts)], Just elsewhere <- [NE.nonEmpty (before ++ after)]]
+    beside = [Followed (named row) here elsewhere | row <- rows, InOneUnit _ amounts <- [vlnAmounts (rwLine row)], (before, here : after) <- [splitAt rank (map (fromMaybe 0) amounts)], Just elsewhere <- [NE.nonEmpty (before ++ after)]]
 
-    named :: Row -> LineOfFamily
-    named Row{..} = LineOfFamily rwRank (falFlowName rwLine) (foldMap (nubOrd . toList . wrNames) (M.lookup rwKey (mbLines member)))
+    named :: Row -> LineOfVariants
+    named Row{..} = LineOfVariants rwRank (vlnFlowName rwLine) (foldMap (nubOrd . toList . wrNames) (M.lookup rwKey (mbLines member)))
 
     withProduct, others :: [Followed]
     (withProduct, others) = L.partition (isSteady . foElsewhere) [line | line <- beside, 0 `notElem` foElsewhere line]
 
-    asks :: Maybe Departure -> Maybe FamilyQuestion
+    asks :: Maybe Departure -> Maybe VariantsQuestion
     asks = fmap $ \Departure{..} ->
-        FamilyQuestion
-            { fqProcess = rank
-            , fqInStep = dpInStep
-            , fqFinding = dpFinding
-            , fqOnlyHere = if dpLacksOne then [foLine line | line <- beside, foHere line /= 0, all (== 0) (foElsewhere line)] else []
+        VariantsQuestion
+            { vqnProcess = rank
+            , vqnInStep = dpInStep
+            , vqnFinding = dpFinding
+            , vqnOnlyHere = if dpLacksOne then [foLine line | line <- beside, foHere line /= 0, all (== 0) (foElsewhere line)] else []
             }
 
 -- | Lines that keep one proportion elsewhere and not here.
 data Departure = Departure
     { dpInStep :: Int
-    , dpFinding :: FamilyFinding
+    , dpFinding :: VariantsFinding
     , dpLacksOne :: Bool
     }
 
@@ -331,7 +331,7 @@ offAnother lines'@(anchor :| _) = case L.sortOn (Down . NE.length) groups of
         found :: NonEmpty Followed -> Departure
         found off = Departure (NE.length usual - 1) (finding off) (any ((== 0) . foHere) off)
 
-        finding :: NonEmpty Followed -> FamilyFinding
+        finding :: NonEmpty Followed -> VariantsFinding
         finding off = case telling of
             LinesOffIt -> LinesOff (AnotherLine (foLine reference)) (fmap (\line -> LineOff (foLine line) (foHere line) (foHere reference * proportion line reference)) off)
             NoTelling -> CannotTell (foLine reference) (fmap (\line -> LineProportion (foLine line) (foHere line / foHere reference) (proportion line reference)) off)

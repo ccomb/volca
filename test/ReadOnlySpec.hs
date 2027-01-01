@@ -345,7 +345,7 @@ spec = do
             names (ReadOnly True) `shouldContain` ["list_databases"]
             names (ReadOnly True) `shouldContain` ["get_recipes"]
             names (ReadOnly True) `shouldContain` ["get_recipe_lines"]
-            names (ReadOnly True) `shouldContain` ["compare_family"]
+            names (ReadOnly True) `shouldContain` ["compare_variants"]
             names (ReadOnly True) `shouldContain` ["try_recipes"]
             names (ReadOnly True) `shouldContain` ["get_recipe_sheet"]
             names (ReadOnly True) `shouldContain` ["propose_recipes"]

@@ -39,7 +39,7 @@ import RecipeFixture
 import RecipeFromSpec (boiler, boilerRef, input)
 import RecipeScoresSpec (apart, counted, warming)
 import RecipeTransferSpec (handWritten)
-import Skill.Builtin (familyExample)
+import Skill.Builtin (variantsExample)
 import Types (ProcessRef, processRefText)
 import Usage (anonymous)
 
@@ -124,7 +124,7 @@ spec = describe "a process model over HTTP" $ do
             textAfter manager forAll "ginning.toml" `shouldReturn` M.lookup "ginning.toml" (changed "ginning.toml" "\"haul_ginning * fibre_share / fibre\"" "0.2" chainFiles)
             textAfter manager apartOne "ginning.toml" `shouldReturn` ((<> "\n[[exceptions]]\nvariant = \"IN organic\"\nline = \"lorry\"\nreplace = { amount = 0.5 }\nreason = \"The gin is on the farm\"\n") <$> M.lookup "ginning.toml" chainFiles)
 
-    it "makes a family of processes already written, whose files and moves are a trial that changes nothing" $
+    it "makes processes already written into variants, whose files and moves are a trial that changes nothing" $
         withCounted $ \manager -> do
             handWritten manager [boiler "gas" "IN" [input heatRef 3], (boiler "oil" "TR" [input heatRef 4]){aaDescription = ["Measured."]}]
             before <- history manager
@@ -372,7 +372,7 @@ spec = describe "a process model over HTTP" $ do
 
         it "makes the example of the skill that reads a document, but for the plant whose heat is not said" $
             withEmptyModel $ \manager -> do
-                told <- calling manager Nothing "write_recipes" ["files" .= M.fromList familyExample]
+                told <- calling manager Nothing "write_recipes" ["files" .= M.fromList variantsExample]
                 (fmap variantIn <$> (KM.lookup "made" told >>= parseMaybe parseJSON)) `shouldBe` Just [Just ("brick", "north"), Just ("brick", "south")]
                 (KM.lookup "blocked" told >>= parseMaybe parseJSON >>= traverse (parseMaybe (.: "reason"))) `shouldBe` Just ["plant.csv, east: heat is empty" :: Text]
 

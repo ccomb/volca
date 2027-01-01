@@ -138,7 +138,7 @@ spec = do
         it "reads the databases a score difference opens into" $
             databasesNamed methodGet ["api", "v1", "db", "mine", "activity", "p", "score-difference"] [("open_database", Just "bafu"), ("other_open_database", Just "agb")] Nothing `shouldBe` ["mine", "bafu", "agb"]
 
-        it "reads the database whose processes a family is made of" $
+        it "reads the database whose processes variants are made of" $
             databasesNamed methodPost ["api", "v1", "db", "mine", "recipes", "from"] [] (Just (toJSON (RecipesFromRequest ("p" :| []) (Just "bafu")))) `shouldBe` ["mine", "bafu"]
 
         it "reads a database a substitution reaches into" $

@@ -113,7 +113,7 @@ data DatabaseAction
     | -- | The lines of the recipe that a process is computed from: @db@, @processId@.
       DbRecipesLines Text Text
     | -- | Processes side by side, per one unit of product (@--unit@): @db@, @processIds@.
-      DbFamily Text [Text] (Maybe Text)
+      DbVariants Text [Text] (Maybe Text)
     | -- | Score what sending the files of a folder would change, under this method collection (@--method@), and write nothing.
       DbRecipesTry DbFolder MovedIds Text
     | -- | Send the files of a folder as a database's process model, with why (@--note@).

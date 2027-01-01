@@ -32,7 +32,7 @@ import Config (Config (..), defaultConfig, loadConfigOrDefault, validateConfig)
 import Database.Manager (CachePolicy (..), initDatabaseManager)
 import Database.RecipeFile (reservedHeader)
 import Skill (Skill, SkillSource (..), skillFile, skillFrom, skillName)
-import Skill.Builtin (builtinSkills, familyExample, servedSkills)
+import Skill.Builtin (builtinSkills, servedSkills, variantsExample)
 
 -- | The skills an engine with no configuration serves.
 builtins :: IO [Skill]
@@ -92,7 +92,7 @@ spec = do
         it "lists each built-in skill with its header, its file and caching hints" $ do
             a <- ask "skills/list" []
             let names = [n | Just (Array skills) <- [a >>= at ["result", "skills"]], s <- V.toList skills, Just (String n) <- [at ["frontmatter", "name"] s]]
-            names `shouldBe` ["carbon-footprint", "pef-hotspots", "process-from-document", "family-from-document", "method-from-publication"]
+            names `shouldBe` ["carbon-footprint", "pef-hotspots", "process-from-document", "variants-from-document", "method-from-publication"]
             (a >>= at ["result", "skills", "0", "uri"]) `shouldBe` Just (String uri)
             (a >>= at ["result", "skills", "0", "resources", "0", "uri"]) `shouldBe` Just (String uri)
             (a >>= at ["result", "ttlMs"]) `shouldBe` Just (Number 3600000)
@@ -151,20 +151,20 @@ spec = do
 
         it "leave the method collection to the engine, and pef-hotspots names the PEF set" $ do
             -- method-from-publication writes a method collection rather than scoring with one, and
-            -- family-from-document scores with try_recipes, which requires a collection.
-            skills <- filter ((`notElem` ["family-from-document", "method-from-publication"]) . skillName) <$> builtins
+            -- variants-from-document scores with try_recipes, which requires a collection.
+            skills <- filter ((`notElem` ["variants-from-document", "method-from-publication"]) . skillName) <$> builtins
             [skillName s | s <- skills, not ("Leave `collection` out" `T.isInfixOf` skillFile s)] `shouldBe` []
             [skillName s | s <- skills, skillName s == "pef-hotspots", "`PEF`" `T.isInfixOf` skillFile s] `shouldBe` ["pef-hotspots"]
 
         it "each tell, when they find a product to score, that a packaging or an ingredient is not the product asked" $ do
-            -- process-from-document and family-from-document write the product rather than
+            -- process-from-document and variants-from-document write the product rather than
             -- finding it, and method-from-publication scores no product.
-            skills <- filter ((`notElem` ["process-from-document", "family-from-document", "method-from-publication"]) . skillName) <$> builtins
+            skills <- filter ((`notElem` ["process-from-document", "variants-from-document", "method-from-publication"]) . skillName) <$> builtins
             [skillName s | s <- skills, not ("A packaging, an ingredient or a by-product of the product is not the product" `T.isInfixOf` skillFile s)] `shouldBe` []
 
-        it "family-from-document holds the example and the columns it teaches, whole" $ do
-            texts <- map skillFile . filter ((== "family-from-document") . skillName) <$> builtins
-            [part | part <- map snd familyExample <> map reservedHeader ["suppliers", "flows"], not (any (part `T.isInfixOf`) texts)] `shouldBe` []
+        it "variants-from-document holds the example and the columns it teaches, whole" $ do
+            texts <- map skillFile . filter ((== "variants-from-document") . skillName) <$> builtins
+            [part | part <- map snd variantsExample <> map reservedHeader ["suppliers", "flows"], not (any (part `T.isInfixOf`) texts)] `shouldBe` []
 
     describe "a skill's file" $ do
         it "writes its header as quoted strings, whatever the description holds" $
@@ -182,7 +182,7 @@ spec = do
     describe "the skills of a configuration" $ do
         it "replace a built-in skill of the same name, and keep the others" $ do
             own <- either (fail . T.unpack) pure (skillFrom SkillSource{sourceName = "carbon-footprint", sourceDescription = "Our own footprint.", sourceText = "Ours.\n"})
-            fmap (map skillName) (servedSkills [own]) `shouldBe` Right ["carbon-footprint", "pef-hotspots", "process-from-document", "family-from-document", "method-from-publication"]
+            fmap (map skillName) (servedSkills [own]) `shouldBe` Right ["carbon-footprint", "pef-hotspots", "process-from-document", "variants-from-document", "method-from-publication"]
             fmap (map skillFile . take 1) (servedSkills [own]) `shouldBe` Right [skillFile own]
 
         it "are read from [[skills]], their text kept as written" $
@@ -199,4 +199,4 @@ spec = do
 
         it "are served with the built-in ones when no configuration is given" $ do
             loaded <- loadConfigOrDefault Nothing
-            fmap (map skillName . cfgSkills) loaded `shouldBe` Right ["carbon-footprint", "pef-hotspots", "process-from-document", "family-from-document", "method-from-publication"]
+            fmap (map skillName . cfgSkills) loaded `shouldBe` Right ["carbon-footprint", "pef-hotspots", "process-from-document", "variants-from-document", "method-from-publication"]

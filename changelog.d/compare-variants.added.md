@@ -4,5 +4,5 @@
   the lines that keep one proportion in all the others and not in one are asked
   about: four furnaces throw away 2.4 t of concrete for each cubic metre they
   buy, and the fifth 24 t. It is a question, never an error.
-  `POST /db/{db}/family`, the tool `compare_family`, `volca database family` and
-  `client.compare_family()` (wire revision 171).
+  `POST /db/{db}/variants`, the tool `compare_variants`, `volca database variants`
+  and `client.compare_variants()` (wire revision 173).

@@ -81,16 +81,16 @@ data Proposal = Proposal
 
 type Checked = Validation (NonEmpty Text)
 
--- | A family that makes these processes, or everything that keeps one from being made.
+-- | The files that make these processes, or everything that keeps one from being made.
 proposed :: Places -> NonEmpty Text -> Either (NonEmpty Text) Proposal
 proposed places ids = do
     found <- toEither (traverse (asked places) (NE.nub ids))
     members <- toEither (traverse (memberOf places) (NE.nubBy ((==) `on` bhProcess) found))
     toEither (alikeIn members)
-    let family = familyOf (heldBook places) members
-    files <- first NE.singleton (filesOf places family members)
+    let variants = variantsOf (heldBook places) members
+    files <- first NE.singleton (filesOf places variants members)
     book <- readBook =<< first NE.singleton (written (heldBook places) files)
-    carried <- toEither (traverse (uncurry (carriedBy book family)) (NE.zip (fmKeys family) members))
+    carried <- toEither (traverse (uncurry (carriedBy book variants)) (NE.zip (vsKeys variants) members))
     pure
         Proposal
             { prFiles = files
@@ -266,7 +266,7 @@ memberOf places process = Member process <$> product' <*> (summed <$> traverse l
 
 -- | One recipe states one amount of its product, in one unit.
 alikeIn :: NonEmpty Member -> Checked ()
-alikeIn (one :| others) = refusing ["the processes of a family make one same amount: " <> makes one <> ", and " <> makes other | other <- take 1 (filter ((/= amountOf one) . amountOf) others)] ()
+alikeIn (one :| others) = refusing ["variants make one same amount of product: " <> makes one <> ", and " <> makes other | other <- take 1 (filter ((/= amountOf one) . amountOf) others)] ()
   where
     amountOf :: Member -> (Double, Text)
     amountOf member = (pmAmount (mbProduct member), pmUnit (mbProduct member))
@@ -275,22 +275,22 @@ alikeIn (one :| others) = refusing ["the processes of a family make one same amo
     makes member = memberName member <> " makes " <> formatPlain (pmAmount (mbProduct member)) <> " " <> pmUnit (mbProduct member)
 
 -- ---------------------------------------------------------------------------
--- What the family is called, and each of its processes in it
+-- What the variants are called together, and each of them
 -- ---------------------------------------------------------------------------
 
-data Family = Family
-    { fmTitle :: !Text
-    , fmName :: !Text
+data Variants = Variants
+    { vsTitle :: !Text
+    , vsName :: !Text
     -- ^ The name of its recipe and of its table.
-    , fmCommon :: !Text
+    , vsCommon :: !Text
     -- ^ The name of the table of what holds for all.
-    , fmKeys :: !(NonEmpty RowKey)
-    , fmProcess :: !(Maybe Text)
+    , vsKeys :: !(NonEmpty RowKey)
+    , vsProcess :: !(Maybe Text)
     -- ^ How a name is made of its key, when it is.
     }
 
-familyOf :: RecipeBook -> NonEmpty Member -> Family
-familyOf book members = Family{fmTitle = title, fmName = name, fmCommon = freshName (S.insert name takenNames) (name <> "_common"), fmKeys = RowKey <$> keys, fmProcess = process}
+variantsOf :: RecipeBook -> NonEmpty Member -> Variants
+variantsOf book members = Variants{vsTitle = title, vsName = name, vsCommon = freshName (S.insert name takenNames) (name <> "_common"), vsKeys = RowKey <$> keys, vsProcess = process}
   where
     names, places, numbers :: NonEmpty Text
     names = activityName . bhActivity . mbProcess <$> members
@@ -302,12 +302,12 @@ familyOf book members = Family{fmTitle = title, fmName = name, fmCommon = freshN
 
     title, name :: Text
     title = case T.dropWhileEnd (not . isAlphaNum) start of
-        "" -> "family"
+        "" -> "variants"
         said -> said
-    name = freshName takenNames (if T.any (\c -> isAscii c && isAlphaNum c) title then title else "family")
+    name = freshName takenNames (if T.any (\c -> isAscii c && isAlphaNum c) title then title else "variants")
 
     -- Two files that only a capital tells apart are refused, and so is a table named as one the engine reads.
-    -- The column that names a process has the name of its family, and no column is named as a function.
+    -- The column that names a process has the name of its table, and no column is named as a function.
     takenNames :: Set Text
     takenNames = S.fromList (["suppliers", "flows", "sources", "total"] <> [T.toLower base | FileName file <- M.keys (bookTexts book), let (base, _) = T.breakOn "." file])
 
@@ -464,8 +464,8 @@ data Drafted = Drafted
     , dfLines :: ![Written]
     }
 
-filesOf :: Places -> Family -> NonEmpty Member -> Either Text (Map FileName FileSent)
-filesOf places family members = evalState (assembled <$> naming) (S.fromList [fmName family, fmCommon family, "row", "total"])
+filesOf :: Places -> Variants -> NonEmpty Member -> Either Text (Map FileName FileSent)
+filesOf places variants members = evalState (assembled <$> naming) (S.fromList [vsName variants, vsCommon variants, "row", "total"])
   where
     acts :: NonEmpty Activity
     acts = bhActivity . mbProcess <$> members
@@ -474,7 +474,7 @@ filesOf places family members = evalState (assembled <$> naming) (S.fromList [fm
     lanes = lanesOf members
 
     shared :: Shared
-    shared = sharedRows places family members (nubOrdOn lnTarget (concatMap mbLines members))
+    shared = sharedRows places variants members (nubOrdOn lnTarget (concatMap mbLines members))
 
     keyOf :: Target -> Text
     keyOf target = M.findWithDefault "" target (sdKeys shared)
@@ -482,7 +482,7 @@ filesOf places family members = evalState (assembled <$> naming) (S.fromList [fm
     naming :: Naming Drafted
     naming = do
         place <- inColumn "place" (activityLocation <$> acts)
-        process <- maybe (orColumn "process" (activityName <$> acts)) (\text -> pure (Saying text Nothing)) (if length (nubOrd (toList (activityName <$> acts))) == 1 then Nothing else fmProcess family)
+        process <- maybe (orColumn "process" (activityName <$> acts)) (\text -> pure (Saying text Nothing)) (if length (nubOrd (toList (activityName <$> acts))) == 1 then Nothing else vsProcess variants)
         made <- orColumn "product" (pmName . mbProduct <$> members)
         description <- fromMaybe (pure []) (paragraphs (activityDescription <$> acts))
         entries <- sequenceA [(\said -> entry{enSaid = said}) <$> one | entry <- sharedEntries acts, Just one <- [saying (enUnder entry) (enSaid entry)]]
@@ -493,7 +493,7 @@ filesOf places family members = evalState (assembled <$> naming) (S.fromList [fm
     orColumn wished texts = fromMaybe (inColumn wished texts) (saying wished texts)
 
     laneWritten :: Text -> Lane -> Naming Written
-    laneWritten name lane = laneIn family name lane (fmap (keyOf . lnTarget) <$> laEach lane)
+    laneWritten name lane = laneIn variants name lane (fmap (keyOf . lnTarget) <$> laEach lane)
 
     assembled :: Drafted -> Either Text (Map FileName FileSent)
     assembled Drafted{dfPlace = place, dfProcess = process, dfProduct = made, dfDescription = description, dfEntries = entries, dfLines = lines'} = do
@@ -501,10 +501,10 @@ filesOf places family members = evalState (assembled <$> naming) (S.fromList [fm
         suppliers <- withRowsIn "suppliers" (sdSuppliers shared)
         flows <- withRowsIn "flows" (sdFlows shared)
         pure . M.fromList $
-            [ (FileName (fmName family <> ".toml"), AsSaid recipe)
-            , (FileName (fmName family <> ".csv"), table (Column (fmName family) ((\(RowKey key) -> key) <$> fmKeys family) : columns))
+            [ (FileName (vsName variants <> ".toml"), AsSaid recipe)
+            , (FileName (vsName variants <> ".csv"), table (Column (vsName variants) ((\(RowKey key) -> key) <$> vsKeys variants) : columns))
             ]
-                <> [(FileName (fmCommon family <> ".csv"), table common) | not (null common)]
+                <> [(FileName (vsCommon variants <> ".csv"), table common) | not (null common)]
                 <> catMaybes [suppliers, flows, sources]
       where
         columns :: [Column]
@@ -516,8 +516,8 @@ filesOf places family members = evalState (assembled <$> naming) (S.fromList [fm
         recipe :: Object
         recipe =
             KM.fromList $
-                [ "name" .= fmTitle family
-                , "variants" .= fmName family
+                [ "name" .= vsTitle variants
+                , "variants" .= vsName variants
                 , "process" .= syText process
                 , "place" .= syText place
                 , "product" .= KM.fromList ["name" .= syText made, "amount" .= pmAmount theProduct, "unit" .= pmUnit theProduct]
@@ -584,18 +584,18 @@ sharedEntries acts = [Entry kind name values | (kind, name) <- M.keys (NE.head s
 What is said of a line is the source of the cell that names what it takes, or of
 its amount when it changes with the process.
 -}
-laneIn :: Family -> Text -> Lane -> NonEmpty (Maybe Text) -> Naming Written
-laneIn family name lane keys = do
+laneIn :: Variants -> Text -> Lane -> NonEmpty (Maybe Text) -> Naming Written
+laneIn variants name lane keys = do
     target <- named (lnCalled line <> "_" <> role)
     amount <- if sameAmount && alike comments then pure Nothing else Just <$> named (lnCalled line)
     pure
         Written
-            { wrLine = KM.fromList ["line" .= name, K.fromText role .= (if sameKey then fmCommon family <> "." <> target else target), "amount" .= maybe (toJSON (lnAmount line)) toJSON amount, "unit" .= lnUnit line]
+            { wrLine = KM.fromList ["line" .= name, K.fromText role .= (if sameKey then vsCommon variants <> "." <> target else target), "amount" .= maybe (toJSON (lnAmount line)) toJSON amount, "unit" .= lnUnit line]
             , wrOwn = [Column target (fromMaybe absent <$> keys) | not sameKey] <> [Column column (formatPlain <$> amounts) | Just column <- [amount]]
             , wrShared = [Column target (NE.singleton key) | sameKey, Just key <- [asum keys]]
             , wrSources = case comments of
-                Alike said -> [Source (if sameKey then fmCommon family else fmName family) Nothing target text | text <- said]
-                Apart -> [Source (fmName family) (Just key) column text | Just column <- [amount], (key, Just one) <- zip (toList (fmKeys family)) (toList (laEach lane)), text <- lnSaid one]
+                Alike said -> [Source (if sameKey then vsCommon variants else vsName variants) Nothing target text | text <- said]
+                Apart -> [Source (vsName variants) (Just key) column text | Just column <- [amount], (key, Just one) <- zip (toList (vsKeys variants)) (toList (laEach lane)), text <- lnSaid one]
             }
   where
     line :: Line
@@ -638,8 +638,8 @@ data Shared = Shared
     , sdSuppliers, sdFlows :: ![[Text]]
     }
 
-sharedRows :: Places -> Family -> NonEmpty Member -> [Line] -> Shared
-sharedRows places family members lines' =
+sharedRows :: Places -> Variants -> NonEmpty Member -> [Line] -> Shared
+sharedRows places variants members lines' =
     Shared
         { sdKeys = M.fromList [(lnTarget line, either id fst given) | (line, given) <- keyed]
         , sdSuppliers = [new : row | (_, Right (new, Selling row)) <- keyed]
@@ -655,7 +655,7 @@ sharedRows places family members lines' =
     keyFor :: Set Text -> Line -> (Set Text, Either Text (Text, NewRow))
     keyFor taken line = case rowThere (lnTarget line) of
         Just there -> (taken, Left there)
-        Nothing -> let free = freshName taken (fmName family <> "_" <> lnCalled line) in (S.insert free taken, Right (free, newRow (lnTarget line)))
+        Nothing -> let free = freshName taken (vsName variants <> "_" <> lnCalled line) in (S.insert free taken, Right (free, newRow (lnTarget line)))
 
     rowThere :: Target -> Maybe Text
     rowThere = \case
@@ -673,22 +673,22 @@ sharedRows places family members lines' =
     newRow = \case
         Exchanging _ flow -> Flowing ["", "", "", "", "", UUID.toText flow, ""]
         Buying _ home ref -> Selling (sellingRow home ref (variantAt home ref))
-        BuyingItself _ ref -> Selling (sellingRow Here ref (ofFamily <$> M.lookup ref keys))
+        BuyingItself _ ref -> Selling (sellingRow Here ref (ofVariants <$> M.lookup ref keys))
 
     sellingRow :: SupplierHome -> ProcessRef -> Maybe Variant -> [Text]
     sellingRow home ref = \case
         Just (Variant (RecipeName recipe) (RowKey row)) -> ["", "", "", "", "", "", recipe, row]
         Nothing -> [case home of Here -> ""; In (DatabaseName name) -> name, "", "", "", "", processRefText ref, "", ""]
 
-    -- The variant that makes a process, of this family or of the model there is. One that stays beside its copy is still what the others buy.
+    -- The variant that makes a process, of these or of the model there is. One that stays beside its copy is still what the others buy.
     variantAt :: SupplierHome -> ProcessRef -> Maybe Variant
-    variantAt home ref = asum [if home == sourceHome places then ofFamily <$> M.lookup ref (M.withoutKeys keys beside) else Nothing, if home == Here then M.lookup ref ofModel else Nothing]
+    variantAt home ref = asum [if home == sourceHome places then ofVariants <$> M.lookup ref (M.withoutKeys keys beside) else Nothing, if home == Here then M.lookup ref ofModel else Nothing]
 
-    ofFamily :: RowKey -> Variant
-    ofFamily = Variant (RecipeName (fmName family))
+    ofVariants :: RowKey -> Variant
+    ofVariants = Variant (RecipeName (vsName variants))
 
     keys :: Map ProcessRef RowKey
-    keys = M.fromList (zip (map memberRef (toList members)) (toList (fmKeys family)))
+    keys = M.fromList (zip (map memberRef (toList members)) (toList (vsKeys variants)))
 
     beside :: Set ProcessRef
     beside = S.fromList [memberRef member | member <- toList members, staysBeside places (mbProcess member)]
@@ -704,8 +704,8 @@ data NewRow = Selling ![Text] | Flowing ![Text]
 -- ---------------------------------------------------------------------------
 
 -- | A process as the files state it, refused when they would make it under other texts.
-carriedBy :: RecipeBook -> Family -> RowKey -> Member -> Checked Activity
-carriedBy book family key member = case M.lookup (Variant (RecipeName (fmName family)) key) (described book) of
+carriedBy :: RecipeBook -> Variants -> RowKey -> Member -> Checked Activity
+carriedBy book variants key member = case M.lookup (Variant (RecipeName (vsName variants)) key) (described book) of
     Just (Right said)
         | (ptName (dsTexts said), ptPlace (dsTexts said), dsProduct said) == (activityName act, activityLocation act, pmName (mbProduct member)) ->
             pure (buildActivity (dsTexts said) (dsUnit said) [commented (NE.nonEmpty (lnSaid line)) (lnExchange line) | line <- mbLines member])

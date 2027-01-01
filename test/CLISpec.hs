@@ -225,9 +225,9 @@ spec = do
             fmap (\sent -> (rwqTakeOver sent, rwqKeep sent)) (eitherDecode (encode (object said))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
             fmap (\sent -> (rtqTakeOver sent, rtqKeep sent)) (eitherDecode (encode (object (("collection" .= ("EF 3.1" :: T.Text)) : said)))) `shouldBe` Right (Just ["a_b"], Just ["c_d"])
 
-        it "parses `database family NAME PROCESS_ID... [--unit UNIT]`" $ do
-            parseCmd ["database", "family", "mydb", "a_b", "c_d"] `shouldReturn` Database (DbFamily "mydb" ["a_b", "c_d"] Nothing)
-            parseCmd ["database", "family", "mydb", "a_b", "--unit", "kg"] `shouldReturn` Database (DbFamily "mydb" ["a_b"] (Just "kg"))
+        it "parses `database variants NAME PROCESS_ID... [--unit UNIT]`" $ do
+            parseCmd ["database", "variants", "mydb", "a_b", "c_d"] `shouldReturn` Database (DbVariants "mydb" ["a_b", "c_d"] Nothing)
+            parseCmd ["database", "variants", "mydb", "a_b", "--unit", "kg"] `shouldReturn` Database (DbVariants "mydb" ["a_b"] (Just "kg"))
 
         it "parses `database recipes lines NAME PROCESS_ID`" $
             parseCmd ["database", "recipes", "lines", "mydb", "a_b"] `shouldReturn` Database (DbRecipesLines "mydb" "a_b")
