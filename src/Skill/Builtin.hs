@@ -3,7 +3,7 @@
 {- | The skills every engine serves, and how a configuration's own skills
 join them.
 -}
-module Skill.Builtin (builtinSkills, servedSkills) where
+module Skill.Builtin (builtinSkills, servedSkills, familyExample) where
 
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -16,7 +16,7 @@ engine at start, with the reason, rather than being served and dropped by
 the client.
 -}
 builtinSkills :: Either Text [Skill]
-builtinSkills = sequence [carbonFootprint, pefHotspots, processFromDocument, methodFromPublication]
+builtinSkills = sequence [carbonFootprint, pefHotspots, processFromDocument, familyFromDocument, methodFromPublication]
 
 {- | The skills a configuration declares, then each built-in one none of them
 replaces by taking its name.
@@ -113,6 +113,169 @@ processFromDocument =
                     , "   - what the document does not say: location, year, allocation, transport, and each section of the documentation left out;"
                     , "   - the climate change total, for the document's reference amount."
                     ]
+            }
+
+{- | Three plants read in one report, as 'familyFromDocument' shows them: each file with its text.
+The numbers are invented. The report states the second plant for 1 kg and does not say
+what heat the third one uses.
+-}
+familyExample :: [(Text, Text)]
+familyExample =
+    [
+        ( "brick.toml"
+        , T.unlines
+            [ "name     = \"Fired brick, at plant\""
+            , "variants = \"plant\""
+            , "process  = \"fired brick production, {plant}\""
+            , "place    = \"{place}\""
+            , "product  = { name = \"fired brick\", amount = 1, unit = \"kg\" }"
+            , ""
+            , "# The report prints MJ; 1 kWh = 3.6 MJ."
+            , "[[inputs]]"
+            , "line     = \"electricity\""
+            , "supplier = \"grid\""
+            , "amount   = \"electricity / 3.6 / stated_for\""
+            , "unit     = \"kWh\""
+            , ""
+            , "[[inputs]]"
+            , "line     = \"heat\""
+            , "supplier = \"common.heat\""
+            , "amount   = \"heat / stated_for\""
+            , "unit     = \"MJ\""
+            , ""
+            , "# They come by lorry; 1 t = 1000 kg. The database of the suppliers holds no clay and no sand,"
+            , "# nor anything close: their own production is left out, and the person is told."
+            , "[[inputs]]"
+            , "line     = \"lorry\""
+            , "supplier = \"common.lorry\""
+            , "amount   = \"(clay + sand) / 1000 * distance / stated_for\""
+            , "unit     = \"t*km\""
+            , ""
+            , "# The report prints grams; 1 kg = 1000 g."
+            , "[[emissions]]"
+            , "line   = \"n2o\""
+            , "flow   = \"common.n2o\""
+            , "amount = \"n2o / 1000 / stated_for\""
+            , "unit   = \"kg\""
+            , ""
+            , "[[checks]]"
+            , "check  = \"materials\""
+            , "name   = \"clay and sand add up to the printed total, in kg\""
+            , "left   = \"clay + sand\""
+            , "right  = \"materials\""
+            , "within = 0.01"
+            ]
+        )
+    ,
+        ( "plant.csv"
+        , T.unlines
+            [ "plant,place,grid,stated_for,electricity,heat,clay,sand,materials,distance,n2o"
+            , "north,IN,grid_in,1000,180,2400,1150,50,1200,30,4"
+            , "south,TR,grid_tr,1,0.2,2.6,1.1,0.1,1.2,45,0.005"
+            , "east,TR,grid_tr,1000,210,,1180,40,1220,25,6"
+            ]
+        )
+    , ("common.csv", T.unlines ["heat,lorry,n2o", "gas_heat,lorry,n2o"])
+    ,
+        ( "suppliers.csv"
+        , T.unlines
+            [ "suppliers,database,process,place,product,unit,id,recipe,variant"
+            , "grid_in,background,electricity supply,IN,electricity,kWh,,,"
+            , "grid_tr,background,electricity supply,TR,electricity,kWh,,,"
+            , "gas_heat,background,heat from liquefied gas,GLO,heat,MJ,,,"
+            , "lorry,background,lorry transport,GLO,lorry transport,t*km,,,"
+            ]
+        )
+    ,
+        ( "flows.csv"
+        , T.unlines
+            [ "flows,name,compartment,subcompartment,unit,cas,id,new"
+            , "n2o,Dinitrogen monoxide,air,,kg,,,"
+            ]
+        )
+    ,
+        ( "sources.csv"
+        , T.unlines
+            [ "table,row,column,unit,source"
+            , "plant,,stated_for,kg,\"Brick report 2024, table 2, page 9\""
+            , "plant,,electricity,MJ,\"Brick report 2024, table 2, page 9\""
+            , "plant,,heat,MJ,\"Brick report 2024, table 2, page 9\""
+            , "plant,,clay,kg,\"Brick report 2024, table 2, page 9\""
+            , "plant,,sand,kg,\"Brick report 2024, table 2, page 9\""
+            , "plant,,materials,kg,\"Brick report 2024, table 2, page 9\""
+            , "plant,,n2o,g,\"Brick report 2024, table 2, page 9\""
+            , "plant,north,distance,km,\"Brick report 2024, page 7\""
+            , "plant,south,distance,km,\"Brick report 2024, page 8\""
+            , "plant,east,distance,km,\"Brick report 2024, page 8\""
+            ]
+        )
+    ]
+
+familyFromDocument :: Either Text Skill
+familyFromDocument =
+    skillFrom
+        SkillSource
+            { sourceName = "family-from-document"
+            , sourceDescription = "Turn a report, a research paper or a workbook that gives the same inventory for several cases (plants, farms, countries, years, scenarios) into a family of processes: one recipe, one row per case, each number as printed with its page. Use when given a document with two or more comparable inventories to write into the database, or cases to add to a family that exists. For one inventory, or inventories that feed one another, use process-from-document."
+            , sourceText =
+                T.unlines $
+                    [ "# A family of processes from a document"
+                    , ""
+                    , "Go through the steps in order, and stop where step 7 says: nothing is written before the person has said yes. The document gives the same product for several cases: the lines are written once, in a recipe, and each case is a row of a table. Every number of a table is the one the document prints, in the document's unit: never one you converted, estimated, took from another case or remember from another study."
+                    , ""
+                    , "## Steps"
+                    , ""
+                    , "1. Read the whole document. List the cases (plants, farms, countries, years), and for each: the table and its page, and the amount of product its numbers are stated for. Then list the lines (inputs, wastes, emissions, resources), and say for each whether it is in every case, under which printed names and in which units. Tell apart what changes from case to case and what is the same for all."
+                    , "   - Fewer than two cases of one product: this is not a family. Say so, and follow the skill `process-from-document` instead when you have it; otherwise write the process with `create_activities`, with the document named as its source and a supplier, or a proxy, for every input."
+                    , "   - Impact results (kg CO2-eq, points) are not an inventory: never work amounts back from them."
+                    , "   - Two printed names that may be one thing (\"HCl 30 %\", \"hydrochloric acid\"): one line only when the document shows they are the same; otherwise ask."
+                    , "2. Choose the database to write into: the one the person names. Read its model with `get_recipes`. When a recipe there already makes this product, ask whether to add the cases to it or to make a new family. To add: keep every row and column of its tables, add your rows, and send only the files that change."
+                    , "   - The families of a database share its files. A file you send replaces the one of that name: when `get_recipes` shows a `sources.csv`, a `suppliers.csv`, a `flows.csv` or a table of a name you need, send it with all its rows and yours. A row of `sources.csv` left out erases, without a refusal, where the numbers of another family come from."
+                    , "   - When the person names no database, create one with `create_database`, `depends` being the database that holds the suppliers (`list_databases`). When the name is taken, that database holds work you did not do here: never write into it, and create one under another name."
+                    , "   - When the engine refuses for a quota, or offers no tool to write because the instance is read-only, give the files, say why nothing was written, and stop."
+                    , "3. Write the tables, with the numbers as printed."
+                    , "   - One row per case, one column per number that changes. A column `stated_for` holds the amount of product each case is stated for, in the product's unit; each `amount` of the recipe divides by it."
+                    , "   - A number that is the same for all cases goes once, in a table of a single row."
+                    , "   - Lines of the same kind whose number differs from case to case (fertilisers, chemicals) go in a list: a table with a column `row`, repeated by `for_each`."
+                    , "   - The document prints zero, or says that none is used: write 0. It prints a dash, nothing, or leaves the line out: leave the cell empty and put it on the list of questions of step 7. Zero and \"not said\" are two different things."
+                    , "   - `sources.csv` says where the numbers come from: the document, the table and the page, and the printed unit. A line names a `table` and a `column`; without a `row` it holds for the whole column, with one for that cell alone. A case added from another document takes one line per cell, or its numbers would be said to come from the first document. So it is when each case has a table of its own in the document: one line per cell, each with its page."
+                    , "   - When the document is a workbook and you can run a program, copy the cells with it, and name the sheet and the range in `sources.csv`. Keep the workbook's formulas as formulas of the recipe: do not copy their results."
+                    , "4. Write the recipe. Every conversion is in a formula, with a comment that says it (`electricity / 3.6`, 1 kWh = 3.6 MJ), never done by you in a cell. When cases print one line in different units, add a column for the factor. A constant the document does not give (a density, a heating value) is written once, in a table, with \"general knowledge: ...\" as its source in `sources.csv`, and is named in your answer. Never look for a formula behind printed amounts: calculate only what the document says it calculates."
+                    , "5. Find each supplier with `search_activities` in the database of the suppliers, and each emission or resource with `search_flows`. Copy into `suppliers.csv` and `flows.csv` the names, the place and the unit as they are written there, and the identifier in `id`. A supplier that depends on the place (electricity) is a column of the table of cases; one that is the same for all is in the table of a single row. When nothing is the input itself, take the closest process and tell the person it is a proxy. A supplier stated in another unit than the document: convert in the formula."
+                    , "6. When the document prints a total, a balance or a yield that its other numbers must give, write it as a check."
+                    , "7. Try the files with `try_recipes`, which writes nothing. It needs `collection`: the one the person names, otherwise the Environmental Footprint (EF) one `list_methods` lists (often EF-3.1), not a variant adapted for a particular tool nor `plain-indicators`. When it lists none, ask which to take. Correct what `refusals` says and try again. When it refuses because there are too many processes to score at once, say so and ask whether to write without the scores. Then show the person, before you write:"
+                    , "   - the table of the cases, with each number and its page;"
+                    , "   - what would change of what the database already holds: in `processes`, those whose `fate` is `leaves`, `stops` or `changes`. When you only add cases there is none: if there is, a row or a file is missing from what you sent;"
+                    , "   - the cases that wait (`blocked`, in `write`) and the number each one waits for. A case that waits is no failure: the others are made without it;"
+                    , "   - the checks that fail (`heldBack`): read the page again. When the document itself does not add up, say so and let the person decide. To make a case all the same, write an exception with `check`, `accept` (the value the left side gives for that case, as `accept = 1180`) and the `reason` the person gives;"
+                    , "   - the climate change score of each case, and any case far from the others: read its numbers again on the page before you call it right;"
+                    , "   - the proxies, the constants the document does not give, and your questions."
+                    , "   Then wait for the person's answer."
+                    , "8. Once the person has said yes, send the same files with `write_recipes`, with a `note` naming the document. Read one process back with `get_recipe_lines` and compare each cell with the page."
+                    , "9. Answer with the database, the processes made with their links, the cases that wait and for what, the proxies and constants, and what of the document you left out."
+                    , ""
+                    , "## The files"
+                    , ""
+                    , "A recipe is a `.toml` file, a table a `.csv` file. A table `NAME.csv` has a column called NAME, which names its rows."
+                    , ""
+                    , "- `variants` names the table whose rows each give a process. `{column}` in `process` and `place` is replaced by the cell of the row."
+                    , "- `amount` is a formula for the `amount` of the recipe's `product`. It reads the columns of the row by name: `+ - * /`, parentheses, and the functions `get_formula_language` lists. `[computed]` names a value used by several lines: `share = \"a / b\"`."
+                    , "- A column called like another table holds the name of one of its rows, and `table.column` reads there: with a column `fertiliser` and a table `fertiliser.csv`, `fertiliser.n_content`."
+                    , "- A table of a single row, without a column of its own name, holds for all the cases: `common.lorry`."
+                    , "- A list has a column `row` (1, 2, 3) and a column called like the table of cases: `for_each = \"list\"` repeats a line for each of its rows of the case, `total(list; formula)` adds them up."
+                    , "- Lines: `[[inputs]]` with `supplier`, or with `recipe = \"other\"` to buy from the same row of another recipe; `[[wastes]]`, whose `supplier` is the treatment; `[[emissions]]` and `[[resources]]` with `flow`. Each has a `line` (its name, once in the recipe), an `amount` and a `unit`."
+                    , "- `supplier` and `flow` name a column. The cell of that column names a row of `suppliers.csv` or `flows.csv`. In a line, never write the name of the row itself; only the `replace` of an exception does."
+                    , "- `suppliers.csv` and `flows.csv` have all the columns of the example, in that order. `new` in `flows.csv` holds the reason to create a flow, only when the database has none of that name."
+                    , "- `[[exceptions]]` makes one case differ, always with a `reason`: `variant`, `line`, and `replace = { amount = 0.0005 }` (or `supplier` or `flow`, each naming a row of `suppliers.csv` or `flows.csv`, or `unit`), or `remove = true`. Use it only when the document says that this case differs."
+                    , "- `[[checks]]`: `check` (a short name), `name` (what it says), `left` and `right` (formulas), `within` (how far apart they may be). A case that fails is not made."
+                    , "- An empty cell means \"not known\". It holds back the cases that read it, and only those."
+                    , "- A write is all or nothing: every fault is listed with its file, and nothing is written."
+                    , ""
+                    , "## Example"
+                    , ""
+                    , "A report gives three brick plants side by side in its table 2, and their distances in its text. The second plant is stated for 1 kg, the two others for 1000 kg. The report does not say what heat the third one uses: the cell is empty, `east` waits, `north` and `south` are made."
+                    ]
+                        <> concat [["", "`" <> name <> "`", "", "```", T.stripEnd text, "```"] | (name, text) <- familyExample]
             }
 
 methodFromPublication :: Either Text Skill
