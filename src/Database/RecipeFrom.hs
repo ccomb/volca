@@ -30,7 +30,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -41,6 +41,7 @@ import Data.CsvText (Grid (..), gridOf, readCsv)
 import Data.Indexing (groupInOrder)
 import Data.Validation (Validation (..), failure, refusing, toEither)
 import Database.ActivityEntry (EntryText (..), entryText, kindName, readEntry, statedEntries)
+import Database.Author (writtenHere)
 import Database.Block (ResolvedRow (..), Row (..), processName, resolveRow)
 import qualified Database.Block as Block
 import Database.EntryKind (EntryKind)
@@ -48,7 +49,7 @@ import Database.Line (ProcessTexts (..), buildActivity)
 import Database.Recipe (Described (..), described)
 import Database.RecipeFile
 import Database.RecipeSaid (FileSent (..), textSent)
-import Database.RecipeWrite (ByHand (..), lostBetween, writtenByHand)
+import Database.RecipeWrite (ByHand (..), lostBetween, notMade)
 import Database.Takes (LineTaken (..), Takes (..), takenIn)
 import EcoSpold.Common (formatPlain)
 import Method.Scoring (freshName)
@@ -73,7 +74,7 @@ data Proposal = Proposal
     { prFiles :: !(Map FileName FileSent)
     -- ^ The files to add, and those shared by every model of the database with their new rows.
     , prTakeOver :: ![ProcessRef]
-    -- ^ The processes that the model is to make in place of their author.
+    -- ^ The processes that the model is to make in place of their author. One read from the files of the database stays beside its copy.
     , prLost :: !(Map ProcessRef (NonEmpty Text))
     -- ^ What each process states that the files do not.
     }
@@ -93,7 +94,7 @@ proposed places ids = do
     pure
         Proposal
             { prFiles = files
-            , prTakeOver = if isNothing (plSource places) then map memberRef (toList members) else []
+            , prTakeOver = if isNothing (plSource places) then map memberRef (filter byItsAuthor (toList members)) else []
             , prLost = M.fromList [(memberRef member, lost) | (member, after) <- zip (toList members) (toList carried), Just lost <- [NE.nonEmpty (lostBetween (bhActivity (mbProcess member)) after)]]
             }
 
@@ -114,7 +115,7 @@ sourceHome = maybe Here (In . ldName) . plSource
 
 asked :: Places -> Text -> Checked ByHand
 asked places wanted = case plSource places of
-    Nothing -> writtenByHand (ldHeld (plHolding places)) wanted
+    Nothing -> notMade "start from" (ldHeld (plHolding places)) wanted
     Just (Loaded (DatabaseName name) db) -> case resolveRow db wanted of
         Nothing -> failure (wanted <> ": " <> name <> " holds no such process")
         Just (MadeRow made) -> pure (ByHand (Block.mbProcess made) (Block.mbActivity made))
@@ -160,6 +161,10 @@ data Target
 
 memberRef :: Member -> ProcessRef
 memberRef = bhProcess . mbProcess
+
+-- | Whether a person wrote it in its database, rather than its files.
+byItsAuthor :: Member -> Bool
+byItsAuthor member = writtenHere (memberRef member) (bhActivity (mbProcess member))
 
 memberName :: Member -> Text
 memberName = processName . bhActivity . mbProcess
@@ -656,12 +661,12 @@ sharedRows places family members lines' =
             Just (Variant (RecipeName recipe) (RowKey row)) -> ["", "", "", "", "", "", recipe, row]
             Nothing -> [case home of Here -> ""; In (DatabaseName name) -> name, "", "", "", "", processRefText ref, "", ""]
 
-    -- The variant that makes a process, of this family or of the model there is.
+    -- The variant that makes a process, of this family or of the model there is. One that stays beside its copy is still what the others buy.
     variantAt :: SupplierHome -> ProcessRef -> Maybe Variant
     variantAt home ref = asum [Variant (RecipeName (fmName family)) <$> (if home == sourceHome places then M.lookup ref ofFamily else Nothing), if home == Here then M.lookup ref ofModel else Nothing]
 
     ofFamily :: Map ProcessRef RowKey
-    ofFamily = M.fromList (zip (map memberRef (toList members)) (toList (fmKeys family)))
+    ofFamily = M.fromList [(memberRef member, key) | (member, key) <- zip (toList members) (toList (fmKeys family)), isJust (plSource places) || byItsAuthor member]
 
     ofModel :: Map ProcessRef Variant
     ofModel = M.fromList [(ref, variant) | (variant, ref) <- madeVariants (dbRecipes (ldHeld (plHolding places)))]

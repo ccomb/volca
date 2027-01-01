@@ -4337,8 +4337,11 @@ class Client:
 
         What the processes share is written once, and the rest in a row for
         each; a row added to that table is one process more. They make one
-        same amount of product. They were written in this database, or are in
-        ``other_database``, where they stay as they are.
+        same amount of product. One written in this database joins the family.
+        One read from the files of this database, or in ``other_database``,
+        stays as it is, and the family makes a copy of it. In this database,
+        the copy waits for another name or place. An engine before wire
+        revision 172 refuses a process read from the files of this database.
 
         ``files`` holds each file as what it says, which
         :meth:`get_recipe_sheet`, :meth:`try_recipes` and

@@ -2419,7 +2419,10 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 171: several processes of a database side by side, @family@, with the
+(revision 172: @recipes/from@ also takes a process read from the files of the
+database, which stays as it is, and no model adds a process of the name, the
+place and the product of one;
+revision 171: several processes of a database side by side, @family@, with the
 lines of one that do not keep the proportion they have in all the others;
 revision 170: the trial of a change of a process model, @recipes/try@, which
 scores what a write of these files would change without writing it, the
@@ -2864,7 +2867,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 171
+currentWireVersion = 172
 
 getVersion :: AppM Value
 getVersion = do

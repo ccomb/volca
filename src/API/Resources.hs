@@ -1498,8 +1498,10 @@ description r = case r of
     ProposeRecipes ->
         "Make a family of processes already written: the files of a process model \
         \that makes each of them as it is, what they share written once and the rest \
-        \in a row for each. They must make one same amount of product, and be \
-        \written here or be in another database. Answer: files and takeOver, to give \
+        \in a row for each. They must make one same amount of product. One written \
+        \here joins the family; one read from the files of the database, or of \
+        \another one, stays as it is. Beside one read from the files of this \
+        \database, its copy waits for another name or place. Answer: files and takeOver, to give \
         \as they are to try_recipes, then to write_recipes (take_over); unstated, by \
         \process, what the files do not say of it. Nothing is written. To add a \
         \process to the family, add a row to its table."
