@@ -189,12 +189,19 @@ spec = do
             map (\l -> (ulKind l, ulDatabase l)) . upLines <$> readUsage lg 0
                 `shouldReturn` [(Comparing, "dep"), (Comparing, "root")]
 
-        it "counts the processes put side by side, and not the ids that name none" $ do
+        it "counts every id put side by side that names a process, by the route as by the tool" $ do
             manager <- managerDeclaring (Just ecoinvent)
-            lg <- newUsageLog
-            _ <- runLogged manager lg Nothing (postFamily "root" (FamilyRequest [rootPid, rootPid, "not-a-process"] Nothing))
-            map (\l -> (ulKind l, ulDatabase l, ulProcess l)) . upLines <$> readUsage lg 0
-                `shouldReturn` [(Comparing, "root", ProcessKey rootPid)]
+            let asked = [rootPid, rootPid, "not-a-process"]
+                perLitre = Just "l"
+                counts act = do
+                    lg <- newUsageLog
+                    () <- act lg
+                    map (\l -> (ulKind l, ulDatabase l, ulProcess l)) . upLines <$> readUsage lg 0
+                twice = replicate 2 (Comparing, "root", ProcessKey rootPid)
+            DM.acceptTerms manager (Just "account-7") (termsAsked [("root", counting)])
+            counts (\lg -> void (runLogged manager lg Nothing (postFamily "root" (FamilyRequest asked Nothing)))) `shouldReturn` twice
+            counts (\lg -> void (runLogged manager lg Nothing (postFamily "root" (FamilyRequest asked perLitre)))) `shouldReturn` twice
+            counts (\lg -> callMcp manager lg (Just "account-7") "compare_family" [("database", "root"), ("process_ids", toJSON asked)]) `shouldReturn` twice
 
         it "counts the processes a family is made of in the database they are read from, by the route as by the tool" $ do
             manager <- managerDeclaring (Just ecoinvent)

@@ -539,7 +539,7 @@ spec = describe "Service.Compare" $ do
                     , fqFinding = CannotTell (written 0 "concrete") (LineProportion (written 1 "concrete to landfill") 24000 2400 :| [])
                     , fqOnlyHere = []
                     }
-            written at name = LineOfFamily at name (Just name)
+            written at name = LineOfFamily at name [name]
             same n = replicate n [buys 90 steel 2, buys 91 concrete 3]
             -- Lines that keep one proportion between them, and none with the product.
             scaled n = [[buys 90 steel (2 * k), buys 91 concrete (3 * k), buys 92 landfill (4 * k), buys 93 cement (5 * k)] | k <- take n [1 ..]]
@@ -548,7 +548,7 @@ spec = describe "Service.Compare" $ do
                 CannotTell _ _ -> []
             untold q = case fqFinding q of
                 LinesOff _ _ -> Nothing
-                CannotTell against lines' -> Just (lofFlowName against, [(lofFlowName (lprLine l), lofNameHere (lprLine l), lprHere l, lprElsewhere l) | l <- NE.toList lines'])
+                CannotTell against lines' -> Just (lofFlowName against, [(lofFlowName (lprLine l), lofNamesHere (lprLine l), lprHere l, lprElsewhere l) | l <- NE.toList lines'])
 
         it "asks about the two lines that kept one proportion in every other process" $ do
             asked <- questionsOf (map furnaceOf furnaces)
@@ -564,7 +564,7 @@ spec = describe "Service.Compare" $ do
 
         it "asks the same of a line written with a minus sign" $ do
             asked <- questionsOf [furnaceOf (ofSteel, ofConcrete, -ofLandfill) | (ofSteel, ofConcrete, ofLandfill) <- furnaces]
-            map untold asked `shouldBe` [Just ("concrete", [("concrete to landfill", Just "concrete to landfill", -24000, -2400)])]
+            map untold asked `shouldBe` [Just ("concrete", [("concrete to landfill", ["concrete to landfill"], -24000, -2400)])]
 
         it "does not take a line that changes sign for one that keeps its proportion" $ do
             asked <- questionsOf [[buys 90 steel s] | s <- [1, -1, 1, 1, 5]]
@@ -597,11 +597,11 @@ spec = describe "Service.Compare" $ do
 
         it "measures against a line that is there when most of them are absent" $ do
             asked <- questionsOf (scaled 4 ++ [[buys 92 landfill 4]])
-            map untold asked `shouldBe` [Just ("concrete to landfill", [("cement", Nothing, 0, 1.25), ("concrete", Nothing, 0, 0.75), ("steel", Nothing, 0, 0.5)])]
+            map untold asked `shouldBe` [Just ("concrete to landfill", [("cement", [], 0, 1.25), ("concrete", [], 0, 0.75), ("steel", [], 0, 0.5)])]
 
         it "takes the absent lines as one group, no larger here than the one that is there" $ do
             asked <- questionsOf (scaled 4 ++ [[buys 92 landfill 4, buys 93 cement 5]])
-            map (\q -> (fqInStep q, untold q)) asked `shouldBe` [(1, Just ("cement", [("concrete", Nothing, 0, 0.6), ("steel", Nothing, 0, 0.4)]))]
+            map (\q -> (fqInStep q, untold q)) asked `shouldBe` [(1, Just ("cement", [("concrete", [], 0, 0.6), ("steel", [], 0, 0.4)]))]
 
         it "takes an amount within one percent as the same" $ do
             asked <- questionsOf [[buys 90 steel s] | s <- [1, 1.009, 1, 1.004, 1]]
@@ -631,7 +631,11 @@ spec = describe "Service.Compare" $ do
 
         it "gives the name as the process writes it" $ do
             asked <- questionsOf (replicate 4 [buys 94 powerFR 2, buys 90 steel 1] ++ [[buys 95 powerCH 20, buys 90 steel 1]])
-            [lffLine l | q <- asked, LinesOff _ lines' <- [fqFinding q], l <- NE.toList lines'] `shouldBe` [LineOfFamily 0 "Power" (Just "Power {CH}")]
+            [lffLine l | q <- asked, LinesOff _ lines' <- [fqFinding q], l <- NE.toList lines'] `shouldBe` [LineOfFamily 0 "Power" ["Power {CH}"]]
+
+        it "gives every name a process writes one line under" $ do
+            asked <- questionsOf (replicate 4 [buys 94 powerFR 2, buys 90 steel 1] ++ [[buys 94 powerFR 2, buys 95 powerCH 18, buys 90 steel 1]])
+            [(lofNamesHere (lffLine l), lffAmount l) | q <- asked, LinesOff _ lines' <- [fqFinding q], l <- NE.toList lines'] `shouldBe` [(["Power {FR}", "Power {CH}"], 20)]
 
         it "puts everything per one unit of product" $ do
             family <- tableMaking [(1000, kg, [buys 90 steel 2000]), (1, tonne, [buys 90 steel 2000])]

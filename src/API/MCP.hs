@@ -96,7 +96,7 @@ import qualified Search.Normalize as Normalize
 import qualified Service
 import qualified Service.Aggregate as Agg
 import qualified Service.Compare as Compare
-import Service.CompareFamily (compareFamily)
+import Service.CompareFamily (compareFamily, familyRefusal)
 import qualified Service.CompareMethods as CompareMethods
 import Service.RecipeLines (recipeLinesOf)
 import SharedSolver (SharedSolver, computeInventoryMatrixWithDepsCached)
@@ -2983,16 +2983,13 @@ callCompareActivities dbManager rid args (db, _) = runTool rid $ do
 
 callCompareFamily :: DatabaseManager -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
 callCompareFamily dbManager rid args (db, _) = runTool rid $ do
-    processIds <- except (parseArrayArg "process_ids" (Just noneNamed) args)
-    when (null processIds) (throwE noneNamed)
+    processIds <- except (parseArrayArg "process_ids" Nothing args)
+    forM_ (familyRefusal "process_ids" processIds) throwE
     unit <- except (optionalText "unit" args)
     brief <- except (briefAsked args)
     units <- liftIO (DM.getMergedUnitConfig dbManager)
     let family = compareFamily units unit db processIds
     pure (toolSuccessJson rid (if brief then briefFamily family else toJSON family))
-  where
-    noneNamed :: Text
-    noneNamed = "name at least one process in 'process_ids'"
 
 callCompareDatabases :: DatabaseManager -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
 callCompareDatabases dbManager rid args (db, _) = runTool rid $ do

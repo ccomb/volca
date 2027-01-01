@@ -3426,7 +3426,7 @@ class Client:
         ``CannotTell``, and each line has ``here`` and ``elsewhere``, its
         proportion with the line in ``against``. It is a question, never an
         error: read the source before correcting anything. Nothing is asked
-        below five processes, and ``asked`` then says how many are ``needed``.
+        of too few processes, and ``asked`` then says how many are ``needed``.
 
         ``lines`` is every input, emission and other product, with the amount
         of each process in the order of ``processes``, ``None`` where it has no

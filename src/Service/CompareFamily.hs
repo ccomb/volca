@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 
 {- | Several processes of one database side by side, and the lines that do not
@@ -24,13 +25,19 @@ that is a question, never an error: the numbers alone do not say.
 * A line is found again by its name, without the place that ends it. A place
   written in the middle stays: @Power {FR}| market@ and @Power {CH}| market@
   are two lines, each absent from the other country.
+* A process that lacks every line of a group is asked nothing about them: none
+  of them is there to measure the others against.
+* The amount of the product may itself be the one that is off: then the lines
+  that keep their proportion with it elsewhere all leave it here, by one same
+  factor. The question still gives what the others have per unit of product.
 * An amount is per one unit of the product as its source writes it, not as the
   process would be scored: a process that uses some of its own product is not
   corrected for it.
 -}
-module Service.CompareFamily (compareFamily) where
+module Service.CompareFamily (compareFamily, familyRefusal, maxFamily, askedFrom, answeredFor) where
 
 import Data.Bifunctor (first)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (partitionEithers)
 import Data.Foldable (toList)
 import qualified Data.List as L
@@ -40,6 +47,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
+import qualified Data.Text as T
 
 import API.Types (
     ApartReason (..),
@@ -61,8 +69,8 @@ import API.Types (
     Quantity (..),
  )
 import Data.Median (median)
-import Service (ServiceError (ActivityNotFound))
-import Service.Compare (LineGroup (..), LineKey, ProcessIn (..), Sides (..), linesOf, onto, referenceProduct, resolveProcess, sameNameKey, stripGeoSuffix, unitDefinition)
+import Service (ServiceError)
+import Service.Compare (LineGroup (..), LineKey, ProcessIn (..), Sides (..), linesOf, namesNothing, onto, referenceProduct, resolveProcess, sameNameKey, stripGeoSuffix, unitDefinition)
 import Types (Activity (..), Database, TechRole (..))
 import UnitConversion (Dimension, UnitConfig, UnitDef (..), convertUnit, unitKey)
 
@@ -81,8 +89,39 @@ data Making = Making
 -- | A process of the table, its lines per one unit of its product.
 data Member = Member
     { mbProcess :: FamilyProcess
-    , mbLines :: M.Map LineKey LineGroup
+    , mbLines :: M.Map LineKey Written
     }
+
+-- | The lines of a process that one line of the table adds up, under each name they go by.
+data Written = Written
+    { wrSum :: LineGroup
+    , wrNames :: NonEmpty Text
+    }
+
+{- | The most processes put side by side. The lines and the questions both grow
+with their number: several hundred unlike processes keep the engine busy for
+seconds, and nobody reads that many columns.
+-}
+maxFamily :: Int
+maxFamily = 200
+
+-- | The fewest processes a question is asked from.
+askedFrom :: Int
+askedFrom = 5
+
+-- | Why these processes cannot be put side by side, for a caller that names them under this key.
+familyRefusal :: Text -> [Text] -> Maybe Text
+familyRefusal key processIds
+    | null processIds = Just ("Name at least one process in '" <> key <> "'")
+    | asked > maxFamily = Just (T.pack (show asked) <> " processes in '" <> key <> "': at most " <> T.pack (show maxFamily) <> " are put side by side")
+    | otherwise = Nothing
+  where
+    asked :: Int
+    asked = length processIds
+
+-- | The ids that named a process, whether it is in the table or not.
+answeredFor :: FamilyComparison -> [Text]
+answeredFor FamilyComparison{..} = foldMap (map fprProcessId . toList . ftaProcesses) famTable ++ map papProcessId famSetApart ++ famRepeated
 
 {- | The asked processes of a database side by side, per one unit of product:
 the given one, or else the measure that most of them share, the first on a tie.
@@ -99,12 +138,6 @@ compareFamily units wanted db processIds =
   where
     attempts :: [(Text, Either ServiceError ProcessIn)]
     attempts = [(processId, resolveProcess db processId) | processId <- processIds]
-
-    -- Any other failure is an id unusable as sent, as the batch scores sort them.
-    namesNothing :: ServiceError -> Bool
-    namesNothing = \case
-        ActivityNotFound _ -> True
-        _ -> False
 
     found :: [NonEmpty Found]
     found = gathered (\one other -> inProcessId (fdProcess one) == inProcessId (fdProcess other)) [Found processId p | (processId, Right p) <- attempts]
@@ -150,15 +183,15 @@ memberPer units productUnit Making{maFound = one@Found{..}, maProduct = made} = 
     member factor =
         Member
             { mbProcess = FamilyProcess fdProcessId (activityName (inActivity fdProcess)) (activityLocation (inActivity fdProcess)) made
-            , mbLines = M.fromListWith (flip added) [(sameNameKey line, line{lgAmounts = M.map perOne (lgAmounts line)}) | line <- linesOf fdProcess, not (isProduct (lgRole line))]
+            , mbLines = M.fromListWith (flip added) [(sameNameKey line, Written line{lgAmounts = M.map perOne (lgAmounts line)} (NE.singleton (lgFlowName line))) | line <- linesOf fdProcess, not (isProduct (lgRole line))]
             }
       where
         -- A treatment writes its product with a minus sign, and its inputs without.
         perOne :: Double -> Double
         perOne amount = amount * factor / abs (qtyAmount made)
 
-    added :: LineGroup -> LineGroup -> LineGroup
-    added earlier later = earlier{lgAmounts = M.unionWith (+) (lgAmounts earlier) (lgAmounts later)}
+    added :: Written -> Written -> Written
+    added (Written earlier names) (Written later more) = Written earlier{lgAmounts = M.unionWith (+) (lgAmounts earlier) (lgAmounts later)} (names <> more)
 
 isProduct :: LineRole -> Bool
 isProduct = \case
@@ -180,14 +213,11 @@ tableOf units productUnit members =
         { ftaProductUnit = productUnit
         , ftaProcesses = mbProcess <$> members
         , ftaLines = map rwLine rows
-        , ftaAsked = if NE.length members < needed then TooFewToAsk needed else Asked (concat (zipWith (questionsOn rows) [0 ..] (toList members)))
+        , ftaAsked = if NE.length members < askedFrom then TooFewToAsk askedFrom else Asked (concat (zipWith (questionsOn rows) [0 ..] (toList members)))
         }
   where
     rows :: [Row]
     rows = rowsOf units members
-
-    needed :: Int
-    needed = 5
 
 -- | A line of the table, with its rank there and what finds it in each process.
 data Row = Row
@@ -198,7 +228,7 @@ data Row = Row
 
 -- | By role, then by name.
 rowsOf :: UnitConfig -> NonEmpty Member -> [Row]
-rowsOf units members = zipWith (\rank (key, line) -> Row rank key line) [0 ..] (L.sortOn (falRole . snd) (M.toList (M.mapWithKey lineOf (M.unions (mbLines <$> members)))))
+rowsOf units members = zipWith (\rank (key, line) -> Row rank key line) [0 ..] (L.sortOn (falRole . snd) (M.toList (M.mapWithKey lineOf (wrSum <$> M.unions (mbLines <$> members)))))
   where
     lineOf :: LineKey -> LineGroup -> FamilyLine
     lineOf key line =
@@ -206,7 +236,7 @@ rowsOf units members = zipWith (\rank (key, line) -> Row rank key line) [0 ..] (
             { falFlowName = stripGeoSuffix (lgFlowName line)
             , falCompartment = lgCompartment line
             , falRole = lgRole line
-            , falAmounts = amountsOf units [lgAmounts <$> M.lookup key (mbLines member) | member <- toList members]
+            , falAmounts = amountsOf units [lgAmounts . wrSum <$> M.lookup key (mbLines member) | member <- toList members]
             }
 
 -- | In the first unit met, when every amount converts into it.
@@ -237,7 +267,7 @@ questionsOn rows rank member = mapMaybe asks (offProduct withProduct : map offAn
     beside = [Followed (named row) here elsewhere | row <- rows, InOneUnit _ amounts <- [falAmounts (rwLine row)], (before, here : after) <- [splitAt rank (map (fromMaybe 0) amounts)], Just elsewhere <- [NE.nonEmpty (before ++ after)]]
 
     named :: Row -> LineOfFamily
-    named Row{..} = LineOfFamily rwRank (falFlowName rwLine) (lgFlowName <$> M.lookup rwKey (mbLines member))
+    named Row{..} = LineOfFamily rwRank (falFlowName rwLine) (foldMap (nubOrd . toList . wrNames) (M.lookup rwKey (mbLines member)))
 
     withProduct, others :: [Followed]
     (withProduct, others) = L.partition (isSteady . foElsewhere) [line | line <- beside, 0 `notElem` foElsewhere line]

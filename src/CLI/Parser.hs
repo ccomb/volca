@@ -10,6 +10,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Options.Applicative
 import qualified Options.Applicative as OA
+import Service.CompareFamily (askedFrom)
 import Types (SpareChoice (..))
 import Version (buildTarget, gitHash, gitTag, version)
 
@@ -148,7 +149,7 @@ databaseParser =
                     <> cmd "create-activities" (DbCreateActivities <$> writeArgsParser) "Write new processes into a database from a JSON file"
                     <> cmd "replace-activity" (DbReplaceActivity <$> replaceArgsParser) "Rewrite one process of a database from a JSON file"
                     <> cmd "edit-exchanges" (DbEditExchanges <$> editArgsParser) "Change one process's inventory or texts from a JSON file, keeping its identity"
-                    <> cmd "family" (DbFamily <$> textArg "NAME" "Name of the loaded database" <*> some (textArg "PROCESS_ID..." "The processes to put side by side, five at least to be asked anything") <*> optTextOpt "unit" Nothing "UNIT" "Unit of product to put the amounts per. By default, the one of the measure most of the processes share") "Put several processes side by side, and ask about the lines that do not keep the proportion they have in all the others"
+                    <> cmd "family" (DbFamily <$> textArg "NAME" "Name of the loaded database" <*> some (textArg "PROCESS_ID..." ("The processes to put side by side, " <> show askedFrom <> " at least to be asked anything")) <*> optTextOpt "unit" Nothing "UNIT" "Unit of product to put the amounts per. By default, the one of the measure most of the processes share") "Put several processes side by side, and ask about the lines that do not keep the proportion they have in all the others"
                     <> cmd "recipes" recipesParser "Read, try or write the process model of a database, the recipes and tables it computes processes from, as files of a folder"
                 )
             )

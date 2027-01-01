@@ -73,6 +73,7 @@ module Service.Compare (
     sameNameKey,
     stripGeoSuffix,
     referenceProduct,
+    namesNothing,
     unitDefinition,
     onto,
 
@@ -150,7 +151,7 @@ import Database.Author (
     unitsAdded,
     withStatedUnits,
  )
-import Service (LinksByFlow, ReferenceProductInfo (..), ServiceError (ActivityNotFound), TargetRef (..), buildCrossDBLinkMap, crossDBLinkIndex, crossDBLinksOf, mkActivitySummary, referenceProductOf, resolveActivityAndProcessId, resolveTarget)
+import Service (LinksByFlow, ReferenceProductInfo (..), ServiceError (..), TargetRef (..), buildCrossDBLinkMap, crossDBLinkIndex, crossDBLinksOf, mkActivitySummary, referenceProductOf, resolveActivityAndProcessId, resolveTarget)
 import Types (
     Activity (..),
     BioDirection,
@@ -970,6 +971,23 @@ unitDefinition units unit = case readUnit units unit of
     ReadAmbiguous{} -> Left (AmbiguousUnit unit)
     ReadUnknown -> Left (UnknownUnit unit)
 
+{- | Whether an id failed because nothing goes by it. As the batch scores sort
+ids: any other failure is an id unusable as sent.
+-}
+namesNothing :: ServiceError -> Bool
+namesNothing = \case
+    ActivityNotFound _ -> True
+    InvalidUUID _ -> False
+    InvalidProcessId _ -> False
+    AmbiguousActivity _ -> False
+    FlowNotFound _ -> False
+    NotScorable _ -> False
+    MatrixError _ -> False
+    Withheld _ -> False
+    ParameterRefused _ -> False
+    NoSuchLine _ -> False
+    ChainRefused _ -> False
+
 {- | The score of each asked process of the database put per one @target@, or
 set apart with why it cannot be. Each process is named by the id it was asked
 by. A target the table cannot read is said once, and sets every process apart
@@ -991,11 +1009,6 @@ scoreUnits units target db asked =
     chosen = unitDefinition units target >>= \def -> if udFactor def == 0 then Left (ZeroFactor target) else Right def
     attempts :: [(Text, Either ServiceError ProcessIn)]
     attempts = [(processId, resolveProcess db processId) | processId <- asked]
-    -- As the batch scores sort ids: any other failure is an id unusable as sent.
-    namesNothing :: ServiceError -> Bool
-    namesNothing = \case
-        ActivityNotFound _ -> True
-        _ -> False
     scale :: Text -> ProcessIn -> ScoreUnit
     scale processId p =
         ScoreUnit

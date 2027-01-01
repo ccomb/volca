@@ -147,8 +147,8 @@ data LineOfFamily = LineOfFamily
     { lofLine :: !Int
     -- ^ Its rank in 'ftaLines'
     , lofFlowName :: !Text
-    , lofNameHere :: !(Maybe Text)
-    -- ^ As the process of the question writes it, to find the line there. Absent when it has no such line.
+    , lofNamesHere :: ![Text]
+    -- ^ As the process of the question writes it, to find the line there: several when one name covers several lines of it, none when it has no such line.
     }
     deriving (Eq, Show, Generic)
     deriving (ToJSON, ToSchema) via (Stripped LineOfFamily)

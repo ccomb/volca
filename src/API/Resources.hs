@@ -49,6 +49,7 @@ import Impact.Substances (substancesNamed)
 import MonteCarlo (largestExactInteger, maxIterations)
 import Network.HTTP.Types.Method (StdMethod (..))
 import ReducedModel (maxProcesses)
+import Service.CompareFamily (askedFrom, maxFamily)
 import Types (Permission (..))
 import Usage (UsageKind (..))
 
@@ -1170,13 +1171,17 @@ description r = case r of
     CompareFamily ->
         "LCA / ACV: put several processes of one database side by side, such as one \
         \product in several countries or sizes, per one unit of product, and ask about \
-        \the lines that keep one proportion in all the others and not in one. Needs \
-        \five processes to ask. A question is never an error: read the source before \
-        \correcting. 'questions': process (its rank in processes, from 0); finding, \
-        \'LinesOff' (amount here, expected from the others) or 'CannotTell' (the \
-        \proportion here and elsewhere, either line may be the one off); inStep, how \
-        \many lines agree; onlyHere, lines no other process has when one is absent. \
-        \Ids left out are listed: setApart (and why), repeated, notFound, invalid."
+        \the lines that keep one proportion in all the others and not in one. Needs "
+            <> T.pack (show askedFrom)
+            <> " processes to ask, takes "
+            <> T.pack (show maxFamily)
+            <> " at most. A question is never an error: read the source before \
+               \correcting. 'questions': process (its rank in processes, from 0); finding, \
+               \'LinesOff' (amount here, expected from the others) or 'CannotTell' (the \
+               \proportion here and elsewhere, either line may be the one off); inStep, how \
+               \many lines agree (fewer than are off against the product: check its \
+               \amount too); onlyHere, lines no other process has when one is absent. \
+               \Ids left out are listed: setApart (and why), repeated, notFound, invalid."
     CompareDatabases ->
         "LCA / ACV: compare two loaded databases, usually two versions: \
         \processes added, removed, changed (with compare_activities' detail). \
@@ -2191,7 +2196,7 @@ params r = case r of
         ]
     CompareFamily ->
         [ pDatabase
-        , Param "process_ids" "array" Required "The processes to put side by side, by process_id. Five at least to be asked anything."
+        , Param "process_ids" "array" Required ("The processes to put side by side, by process_id. " <> T.pack (show askedFrom) <> " at least to be asked anything.")
         , Param "unit" "string" Optional "Unit of product to put the amounts per, such as kg. By default, the one of the measure most of the processes share; the others are set apart."
         , pVerbose "the processes, the questions, and the amounts of only the lines they name. The whole record has every line."
         ]
