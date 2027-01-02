@@ -279,6 +279,15 @@ class DatabaseInfo(FromJson):
     database, and absent against an engine older than wire revision 148.
     ``None`` against an engine older than wire revision 79.
 
+    ``copied_from`` names the databases its variants were made from, each with
+    the licence it is held to: ``[{"database", "licence"}]``. ``None`` until
+    the database is loaded, and against an engine older than wire revision 174.
+
+    ``sharing_refusal`` says why a licence keeps the database from being
+    exported or packaged: its own, or that of a database of ``copied_from``.
+    ``None`` when nothing does, and against an engine older than wire revision
+    174, which asks no licence but the database's own.
+
     ``package_refusal`` says why it has no package for another Volca
     (:meth:`Client.package_database`): the engine's configuration declares it
     instead of it being uploaded, it is divided by a system model, or its
@@ -333,6 +342,8 @@ class DatabaseInfo(FromJson):
     licence: dict | None = None
     release: dict | None = None
     modification: dict | None = None
+    copied_from: list[dict] | None = None
+    sharing_refusal: str | None = None
     package_refusal: str | None = None
     package_its_files: bool = False
     package_original: dict | None = None

@@ -72,7 +72,6 @@ module API.DatabaseHandlers (
     setDescriptionHandler,
     acceptSubstitutionHandler,
     geographiesHandler,
-    licenceRefusal,
     refuseUnlessGranted,
     servedLicence,
     exportMethodHandler,
@@ -365,6 +364,7 @@ import Database.Manager (
     buildMethodTablesFor,
     carryingOriginal,
     compartmentMappingsUploadsDir,
+    copiedFrom,
     databaseCoverageReport,
     databaseGapReport,
     databaseLicence,
@@ -402,9 +402,11 @@ import Database.Manager (
     mkDepSolverLookup,
     offeredOriginal,
     offersItsFiles,
+    packagingRefusal,
     readDocumentFile,
     readPackageMethods,
     readRefDataSource,
+    refusalToShare,
     relinkDatabase,
     relinkDatabaseWithMapping,
     removeCompartmentMappings,
@@ -419,6 +421,7 @@ import Database.Manager (
     setUploadLicence,
     setUploadRelease,
     setupErrorMessage,
+    sourcesHeld,
     systemModelOf,
     unitDefsUploadsDir,
     unloadCompartmentMappings,
@@ -512,8 +515,8 @@ import Types (
     bfCompartmentSub,
     getActivity,
     getUnitNameForBioFlow,
-    granted,
     isModified,
+    licenceRefusal,
     nonBlankText,
     processRefText,
     ratioValue,
@@ -521,7 +524,6 @@ import Types (
     reasonText,
     spdxId,
     splitByMode,
-    withheldSentence,
  )
 import UnitConversion (UnitConfig)
 import Usage (ProcessKey (..), UsageKind (..))
@@ -1334,13 +1336,13 @@ the export: in the package, or else in a zip holding the two. Failures surface
 as HTTP errors: 400 for an unknown format or software, a format the
 software does not read, declarations asked of another format than ILCD,
 data the target format cannot represent,
-or a configured flow list whose file cannot be read, 403 for a target
+or a configured flow list whose file cannot be read, 403 for a database whose
+licence, or that of data it holds, keeps it from being shared, and for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
 exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers DatabaseExportHeaders StreamedContent)
 exportDatabaseHandler dbName req = do
-    refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
     written <- either (failWith err400) pure (parseWritableFormat (derFormat req))
     let fmt = writtenAs written
@@ -1351,6 +1353,7 @@ exportDatabaseHandler dbName req = do
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure mLoaded
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     modification <- liftIO (databaseModification configs (ldConfig ld))
+    mapM_ (failWith err403) (refusalToShare configs (ldConfig ld) modification (copiedFrom configs (sourcesHeld (ldDatabase ld))))
     crate <- case packagingAsked (derMetadata req) of
         Plain
             | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> maybe original dcDisplayName (M.lookup original configs) <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
@@ -1760,8 +1763,9 @@ gives. The package of an uploaded database carries the files it was uploaded
 with. Asked with @original@, the package of a copy carries the files of the
 original its journal replays on, as they were read, and that of a database
 owning its files is the same as without. 400, with the reason, for a database
-the configuration declares, one divided by a system model, or files that
-cannot travel; 404 for a database the engine does not hold loaded.
+the configuration declares, one divided by a system model, a journal that
+cannot be read, or files that cannot travel; 403 for one that a licence keeps from being shared; 404 for a
+database the engine does not hold loaded.
 
 The journal and its report say who made each change. Names given in
 @leftOut@ are in neither, nor are their accounts, nor the other names these
@@ -1769,8 +1773,8 @@ signed with; a name nobody signed with is a 400.
 -}
 packageDatabaseHandler :: Text -> Bool -> [Text] -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
 packageDatabaseHandler dbName withOriginal leftOut = do
-    refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
+    liftIO (packagingRefusal dbManager dbName) >>= either (failWith err400) (mapM_ (failWith err403))
     today <- liftIO (utctDay <$> getCurrentTime)
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure =<< liftIO (getDatabase dbManager dbName)
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
@@ -1870,12 +1874,6 @@ servedLicence :: Text -> AppM Licence
 servedLicence dbName = do
     dbManager <- asks aeDbManager
     fromMaybe LicenceUnstated <$> liftIO (databaseLicence dbManager dbName)
-
--- | Why a database's licence refuses a permission, when it does.
-licenceRefusal :: Permission -> Text -> Licence -> Maybe Text
-licenceRefusal p dbName licence
-    | granted licence p = Nothing
-    | otherwise = Just (withheldSentence dbName p)
 
 {- | Replace the licence of an uploaded database. 404 for a name the engine does
 not know, 409 for a database whose licence is written elsewhere: in the
@@ -2397,6 +2395,8 @@ convertDbStatus ds =
         , dsaSystemModel = dsSystemModel ds
         , dsaSource = dsSource ds
         , dsaLicence = dsLicence ds
+        , dsaCopiedFrom = dsCopiedFrom ds
+        , dsaSharingRefusal = dsSharingRefusal ds
         , dsaRelease = dsRelease ds
         , dsaModification = dsModification ds
         , dsaPackageRefusal = either Just (const Nothing) (dsPackage ds)

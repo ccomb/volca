@@ -39,6 +39,14 @@ def test_says_why_a_database_has_no_package_for_another_volca():
     assert "no package" in DatabaseInfo.from_json(_entry()).package_refusal
 
 
+def test_says_what_its_variants_were_made_from_and_why_it_cannot_be_shared():
+    sources = [{"database": "theirs", "licence": {"kind": "own", "text": "Ours."}}]
+    refusal = "db holds variants made from theirs. The licence of theirs does not allow downloading it."
+    info = DatabaseInfo.from_json(_entry(copiedFrom=sources, sharingRefusal=refusal))
+    assert (info.copied_from, info.sharing_refusal) == (sources, refusal)
+    assert DatabaseInfo.from_json(_entry()).copied_from is None
+
+
 def test_says_whether_the_package_carries_the_databases_own_files():
     assert DatabaseInfo.from_json(_entry(packageItsFiles=True)).package_its_files is True
     # An engine older than wire revision 160 packages the changes alone.

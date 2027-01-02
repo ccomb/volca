@@ -246,7 +246,7 @@ roundTripSpec = describe "the processes once taken over" $ do
             void (built =<< createDatabase manager "copy" ["background", "model"])
             holding <- ldDatabase <$> loadedAs manager "copy"
             let ids = boilerRef "gas" "IN" :| [boilerRef "oil" "TR"]
-                places = Places{plHolding = Loaded (DatabaseName "copy") holding, plSource = Just (Loaded (DatabaseName "model") source), plUnits = fixtureUnits}
+                places = Places{plHolding = Loaded (DatabaseName "copy") holding, plSource = Just (unlicensed (Loaded (DatabaseName "model") source)), plUnits = fixtureUnits}
             proposal <- told' (proposed places (NE.map processRefText ids))
             prTakeOver proposal `shouldBe` []
             _ <- built . first refusalMessage =<< writeRecipes manager "copy" noOrigin RecipesSent{stStated = nothingStated, stAsked = accepting proposal}
@@ -261,7 +261,7 @@ roundTripSpec = describe "the processes once taken over" $ do
             _ <- built . first refusalMessage =<< writeActivities manager "copy" noOrigin nothingStated CreateActivities [boiler "gas" "IN" [input farm 1]]
             source <- ldDatabase <$> loadedAs manager "copy"
             holding <- heldModel manager
-            proposal <- told' (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Just (Loaded (DatabaseName "copy") source), plUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
+            proposal <- told' (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Just (unlicensed (Loaded (DatabaseName "copy") source)), plUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
             void (built =<< unloadDatabase manager "copy")
             void (sending manager (accepting proposal))
             after <- heldModel manager
@@ -316,7 +316,7 @@ fromFilesSpec = describe "a process read from the files of the database" $ do
             source <- ldDatabase <$> loadedAs manager "source"
             readingFiles manager fromItsFiles
             holding <- heldModel manager
-            proposal <- told' (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Just (Loaded (DatabaseName "source") source), plUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
+            proposal <- told' (proposed Places{plHolding = Loaded (DatabaseName "model") holding, plSource = Just (unlicensed (Loaded (DatabaseName "source") source)), plUnits = fixtureUnits} (NE.singleton (processRefText (boilerRef "gas" "IN"))))
             report <- sending manager (accepting proposal)
             (M.elems (rtMade report), waiting report) `shouldBe` ([], [alreadyThere])
 
@@ -466,6 +466,10 @@ asking manager refs = do
 
 whys :: DatabaseManager -> [ProcessRef] -> IO [Text]
 whys manager refs = either NE.toList (const []) <$> asking manager refs
+
+-- | Another database that states no licence.
+unlicensed :: Loaded -> OtherDatabase
+unlicensed held = OtherDatabase{odLoaded = held, odAdded = Nothing, odLicence = LicenceUnstated}
 
 told' :: Either (NonEmpty Text) a -> IO a
 told' = built . first (T.intercalate "; " . NE.toList)

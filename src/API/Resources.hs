@@ -1532,6 +1532,8 @@ description r = case r of
               \supplier or flow, amount, unit }, its supplier and flow being rows of \
               \suppliers.csv and flows.csv. With check in place of line, accept = the \
               \value admitted.\n\
+              \[[taken_from]]: where the amounts come from, and their licence. Written \
+              \by propose_recipes: send it back unchanged.\n\
               \suppliers.csv: every column above; give database and id (process_id of \
               \search_activities), or process, place, product and unit as the database \
               \writes them. flows.csv: "

@@ -195,6 +195,7 @@ library
                      , SimaPro.Writer
                      , Spread
                      , QualityRating
+                     , Licence
                      , Draw
                      , MonteCarlo
                      , BrightwayExcel.Parser
@@ -514,6 +515,7 @@ test-suite lca-tests
                      , RecipeTransferSpec
                      , RecipeTrialSpec
                      , RecipeJournalSpec
+                     , RecipeLicenceSpec
                      , RecordedSupplierSpec
                      , ReadBackFixture
                      , OlcaSchemaPackageSpec

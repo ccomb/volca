@@ -268,6 +268,7 @@ variantsFromDocument =
                     , "- `suppliers.csv` and `flows.csv` have all the columns of the example, in that order. `new` in `flows.csv` holds the reason to create a flow, only when the database has none of that name."
                     , "- `[[exceptions]]` makes one case differ, always with a `reason`: `variant`, `line`, and `replace = { amount = 0.0005 }` (or `supplier` or `flow`, each naming a row of `suppliers.csv` or `flows.csv`, or `unit`), or `remove = true`. Use it only when the document says that this case differs."
                     , "- `[[checks]]`: `check` (a short name), `name` (what it says), `left` and `right` (formulas), `within` (how far apart they may be). A case that fails is not made."
+                    , "- `[[taken_from]]` is written by the engine: the database whose processes a recipe was made from, and its licence. Send it back as it is."
                     , "- An empty cell means \"not known\". It holds back the cases that read it, and only those."
                     , "- A write is all or nothing: every fault is listed with its file, and nothing is written."
                     , ""

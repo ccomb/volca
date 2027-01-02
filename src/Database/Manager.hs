@@ -142,6 +142,11 @@ module Database.Manager (
     -- * Staged Database Operations
     readDocumentFile,
     databaseLicence,
+    sharingRefusal,
+    refusalToShare,
+    copiedFrom,
+    sourcesHeld,
+    packagingRefusal,
     releasesRead,
     parentOf,
     systemModelOf,
@@ -234,10 +239,10 @@ import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.QSem (QSem, newQSem)
 import Control.Concurrent.STM
-import Control.Exception (IOException, SomeException, try)
+import Control.Exception (IOException, SomeException, evaluate, try)
 import qualified Control.Exception
 import Control.Lens ((&), (?~))
-import Control.Monad (filterM, forM, forM_, unless, void, when, (<=<), (>=>))
+import Control.Monad (filterM, forM, forM_, join, mfilter, unless, void, when, (<=<), (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
@@ -246,7 +251,7 @@ import Data.Aeson.Types (Parser)
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
 import Data.Either (fromRight, isLeft, lefts, partitionEithers, rights)
-import Data.Foldable (asum, toList)
+import Data.Foldable (asum, fold, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
 import qualified Data.Indexing as Indexing
@@ -387,6 +392,7 @@ import Types (
     Block,
     BlockerReason (..),
     BuildInputs (..),
+    CopiedFrom (..),
     CountedRelease (..),
     CrossDBLink (..),
     CrossDBLinkingStats (..),
@@ -407,7 +413,7 @@ import Types (
     Permission (..),
     ProcessId,
     Reading (..),
-    Recipes,
+    Recipes (..),
     RecordedSupplier,
     ReferenceConvention (..),
     Release (..),
@@ -421,6 +427,7 @@ import Types (
     UnitDB,
     UnresolvedProduct (..),
     UsageCount (..),
+    addedText,
     allocationKeyText,
     bfCompartmentName,
     bfCompartmentSub,
@@ -443,6 +450,7 @@ import Types (
     getActivity,
     granted,
     initializeRuntimeFields,
+    licenceRefusal,
     licenceUsage,
     linksInto,
     modelOf,
@@ -477,6 +485,7 @@ import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), ModelLi
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
+import Database.RecipeFile (DatabaseName (..), Recipe (..), Sheets (..), TakenFrom (..), bookSheets, recipeSources)
 import Database.RelinkMapping (SupplierMapping (..), mappingAliases, readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases, unmetRequirements)
 import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
@@ -731,6 +740,8 @@ data DatabaseStatus = DatabaseStatus
     , dsSystemModel :: !(Maybe ModelTitle) -- The model a child was divided by
     , dsSource :: !(Maybe Text) -- The database whose files it reads, when it owns none
     , dsLicence :: !Licence -- What it is served under, its source's for a copy
+    , dsCopiedFrom :: !(Maybe [CopiedFrom]) -- The databases its variants were made from; none until it is loaded
+    , dsSharingRefusal :: !(Maybe Text) -- Why a licence keeps it from leaving the engine
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
     , dsPackage :: !(Either Text PackageOffer) -- Its package for another Volca, or why it has none
@@ -756,6 +767,8 @@ instance ToJSON DatabaseStatus where
             , "dsSystemModel" .= dsSystemModel
             , "dsSource" .= dsSource
             , "dsLicence" .= dsLicence
+            , "dsCopiedFrom" .= dsCopiedFrom
+            , "dsSharingRefusal" .= dsSharingRefusal
             , "dsRelease" .= dsRelease
             , "dsModification" .= dsModification
             , "dsPackageRefusal" .= either Just (const Nothing) dsPackage
@@ -789,6 +802,9 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsSource"
             -- Before terms were on the wire every database could be downloaded.
             <*> v .:? "dsLicence" A..!= LicenceUnstated
+            -- Before sources were on the wire none was recorded.
+            <*> v .:? "dsCopiedFrom"
+            <*> v .:? "dsSharingRefusal"
             -- Before releases were on the wire no database declared one.
             <*> v .:? "dsRelease"
             -- Before modifications were on the wire none was reported.
@@ -2725,6 +2741,81 @@ databaseLicence manager dbName = do
     configs <- readTVarIO (dmAvailableDbs manager)
     pure (licenceOf configs <$> M.lookup dbName configs)
 
+{- | The databases the variants of this one were made from. One still there is
+asked for its licence of the day. One that is gone keeps the licence recorded,
+and so does one whose name another database has taken, here or on the engine
+where a package was unpacked: the moment it was added tells them apart.
+-}
+copiedFrom :: M.Map Text DatabaseConfig -> [TakenFrom] -> [CopiedFrom]
+copiedFrom configs sources =
+    nub
+        [ CopiedFrom name (maybe (taLicence one) (licenceOf configs) (stillThere one))
+        | one <- sources
+        , let DatabaseName name = taDatabase one
+        ]
+  where
+    stillThere :: TakenFrom -> Maybe DatabaseConfig
+    stillThere one =
+        let DatabaseName name = taDatabase one
+         in mfilter ((== taAdded one) . fmap addedText . dcAdded) (M.lookup name configs)
+
+{- | Why a licence keeps a database from leaving the engine, as an export or a
+package: its own, that of the original whose data it modifies, or that of a
+database its variants were made from. A variant is a modified version of what
+it was made from, so both permissions are asked of each of those.
+
+A copy of a database written from an empty one counts as modified from the
+start: its journal is all of its data, and once a package is unpacked elsewhere
+nothing tells the changes made to the copy from those it came with.
+-}
+refusalToShare :: M.Map Text DatabaseConfig -> DatabaseConfig -> Modification -> [CopiedFrom] -> Maybe Text
+refusalToShare configs config modification sources = asum (own : modified : map taken sources)
+  where
+    licence :: Licence
+    licence = licenceOf configs config
+
+    own, modified :: Maybe Text
+    own = licenceRefusal Download (dcName config) licence
+    modified = modificationOriginal modification >>= \original -> licenceRefusal ShareModified original licence
+
+    taken :: CopiedFrom -> Maybe Text
+    taken one = ((dcName config <> " holds variants made from " <> cfDatabase one <> ". ") <>) <$> sourceRefusal one
+
+-- | Why the licence of a database keeps what was made from it on the engine.
+sourceRefusal :: CopiedFrom -> Maybe Text
+sourceRefusal (CopiedFrom name terms) = asum [licenceRefusal p name terms | p <- [Download, ShareModified]]
+
+-- | The databases that the recipes of this one name.
+sourcesHeld :: Database -> [TakenFrom]
+sourcesHeld = concatMap rcTakenFrom . shRecipes . bookSheets . rsBook . dbRecipes
+
+{- | 'sharingRefusal' of a package, which carries the history too: variants since
+removed are still in it, with the amounts they were made of.
+-}
+packagingRefusal :: DatabaseManager -> Text -> IO (Either Text (Maybe Text))
+packagingRefusal manager dbName = do
+    refused <- sharingRefusal manager dbName
+    maybe (fmap (asum . map removed) <$> sourcesEver) (pure . Right . Just) refused
+  where
+    sourcesEver :: IO (Either Text [CopiedFrom])
+    sourcesEver = do
+        configs <- readTVarIO (dmAvailableDbs manager)
+        homes <- traverse editHome (foldMap (toList . journalsCarried configs) (M.lookup dbName configs))
+        events <- traverse Journal.readJournal (catMaybes homes)
+        pure (copiedFrom configs . foldMap recipeSources . Journal.recipeFilesWritten . concat <$> sequence events)
+
+    removed :: CopiedFrom -> Maybe Text
+    removed one = (("The history of " <> dbName <> " holds variants made from " <> cfDatabase one <> ", since removed. ") <>) <$> sourceRefusal one
+
+-- | 'refusalToShare' of a database by its name, Nothing for one the engine does not know.
+sharingRefusal :: DatabaseManager -> Text -> IO (Maybe Text)
+sharingRefusal manager dbName = do
+    configs <- readTVarIO (dmAvailableDbs manager)
+    loaded <- getDatabase manager dbName
+    fmap join . forM (M.lookup dbName configs) $ \config -> do
+        modification <- databaseModification configs config
+        pure (refusalToShare configs config modification (copiedFrom configs (foldMap (sourcesHeld . ldDatabase) loaded)))
+
 {- | The terms a reader accepts before reading these databases: theirs, and
 those of every database they depend on, since a computation on one reads the
 others' data. A copy is held to its source's terms through 'licenceOf'.
@@ -3076,6 +3167,7 @@ databaseStatus manager configs config loaded = do
     modification <- databaseModification configs config
     offer <- packageOffer configs config
     arrival <- arrivalAt config
+    sources <- traverse (traverse evaluate . copiedFrom configs . sourcesHeld) loaded
     -- Built now: left for later, it would hold an unloaded database in memory.
     pure $!
         DatabaseStatus
@@ -3093,6 +3185,8 @@ databaseStatus manager configs config loaded = do
             , dsSystemModel = modelTitle <$> modelOf (dcReading config)
             , dsSource = dcSource config
             , dsLicence = licenceOf configs config
+            , dsCopiedFrom = sources
+            , dsSharingRefusal = refusalToShare configs config modification (fold sources)
             , dsRelease = dcRelease config
             , dsModification = modification
             , dsPackage = offer

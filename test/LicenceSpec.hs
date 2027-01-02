@@ -11,7 +11,6 @@ import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
 
-import API.DatabaseHandlers (licenceRefusal)
 import API.Resources (Resource (..), resourceNeeds)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Database.Manager (CachePolicy (..), DatabaseManager, DatabaseStatus (..), LoadedDatabase (..), SettingRefusal (..), addDatabase, databaseLicence, getDatabase, initDatabaseManager, listDatabases, loadDatabase, setUploadDescription, setUploadDisplayName, setUploadLicence, setUploadRelease)
@@ -32,6 +31,7 @@ import Types (
     StandardLicence (..),
     granted,
     licenceFromKeys,
+    licenceRefusal,
     licenceView,
     lvPermissions,
     mkDisplayName,
@@ -258,8 +258,8 @@ spec = do
             map (granted (LicenceStandard CCBYNC)) [Resell, PaidApplications, PublishResults] `shouldBe` [False, False, True]
 
     describe "licenceView" $
-        it "says the engine enforces the inventory, the detailed scores and downloading" $
-            [psPermission p | p <- lvPermissions (licenceView refused), psEnforced p] `shouldBe` [ReadInventory, SeeDetailedScores, Download]
+        it "says the engine enforces the inventory, the detailed scores, downloading and sharing a modified version" $
+            [psPermission p | p <- lvPermissions (licenceView refused), psEnforced p] `shouldBe` [ReadInventory, SeeDetailedScores, Download, ShareModified]
 
     describe "resourceNeeds" $ do
         it "asks the inventory of an operation answering with exchange amounts" $

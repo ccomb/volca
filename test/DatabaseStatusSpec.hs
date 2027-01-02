@@ -19,7 +19,7 @@ import Database.Arrival (Arrival (..), Asked (..), OriginRetained (..), Retained
 import Database.Crate (PackageOriginal (..))
 import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), PackageBase (..), PackageOffer (..), databaseModification, packageBase, packageOffer)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
-import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
+import Types (AllocationKey (..), AllocationProperty (..), CopiedFrom (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
 
 mkStatus :: [A.Value -> A.Value] -> DatabaseStatus
 mkStatus _ =
@@ -38,6 +38,8 @@ mkStatus _ =
         , dsSystemModel = Nothing
         , dsSource = Just "agribalyse-3-2-declared"
         , dsLicence = membersOnly
+        , dsCopiedFrom = Just [CopiedFrom{cfDatabase = "wfldb", cfLicence = membersOnly}]
+        , dsSharingRefusal = Just "The licence of wfldb does not allow downloading it."
         , dsRelease = Just (Release "Agribalyse" "3.2" Nothing)
         , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "agribalyse-3-2-declared"}
         , dsPackage = Right (OfferOriginal PackageOriginal{poName = "agribalyse-3-2-declared", poDisplayName = "Agribalyse 3.2 declared", poRefusal = Just "Its files are not on this engine's disk."})

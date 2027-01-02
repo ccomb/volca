@@ -100,5 +100,5 @@ recipeLayout :: Layout
 recipeLayout =
     Layout
         { loNamed = ["variant", "line", "check"]
-        , loOrder = ["name", "variants", "process", "place", "product", "description"] <> map kindName [minBound .. maxBound] <> ["variant", "check", "line", "kind", "for_each", "recipe", "supplier", "flow", "amount", "unit", "left", "right", "within", "accept", "replace", "remove", "add", "reason", "computed", "inputs", "emissions", "resources", "wastes", "checks", "exceptions"]
+        , loOrder = ["name", "variants", "process", "place", "product", "description"] <> map kindName [minBound .. maxBound] <> ["variant", "check", "line", "kind", "for_each", "recipe", "supplier", "flow", "amount", "unit", "left", "right", "within", "database", "added", "processes", "licence", "licence_text", "refuses", "attribution", "accept", "replace", "remove", "add", "reason", "computed", "inputs", "emissions", "resources", "wastes", "checks", "exceptions", "taken_from", "usage"]
         }
