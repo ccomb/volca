@@ -64,12 +64,14 @@ module Database.RecipeFile (
     acceptedFor,
     isAccepted,
     EntryTemplate (..),
+    TakenFrom (..),
     Template,
     fillTemplate,
 
     -- * The model
     RecipeBook,
     readBook,
+    recipeSources,
     withRows,
     refiledBook,
     suppliersTaken,
@@ -139,6 +141,7 @@ import Data.Indexing (collisions, groupInOrder, repeated)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.EntryKind (EntryKind, kindName)
 import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), describeRefusal, describeUnsettled, functionNames, readRecipeFormula)
+import Licence (Licence, LicenceKeys (..), licenceFromKeys)
 
 -- | A file of the model, @chain.csv@ or @farm.toml@.
 newtype FileName = FileName Text
@@ -300,6 +303,13 @@ inFileAt file@(FileName name) place said = Problem file (name <> ", " <> place <
 
 described :: Checked a -> Either (NonEmpty Text) a
 described = either (Left . NE.nub . fmap pbSaid . NE.sortWith pbFile) Right . toEither
+
+{- | The databases that the recipes among these files were made from. They are
+files the engine wrote, which it read first: one it no longer reads is of an
+older form, from before a recipe named any.
+-}
+recipeSources :: Map FileName Text -> [TakenFrom]
+recipeSources files = concat [rcTakenFrom recipe | (file, text) <- M.toList files, Just (TomlFile name) <- [fileKind file], Right recipe <- [described (checkedRecipe name text)]]
 
 readTables :: Map FileName Text -> Either (NonEmpty Text) Tables
 readTables = described . checkedTables
@@ -539,6 +549,20 @@ data Recipe = Recipe
     , rcLines :: ![RecipeLine]
     , rcChecks :: ![Check]
     , rcExceptions :: ![Exception]
+    , rcTakenFrom :: ![TakenFrom]
+    }
+    deriving (Eq, Show)
+
+{- | A database whose processes a recipe was made from. The recipe holds their
+amounts, so sharing it is asked of the licence of that database, which is
+recorded here for when it is gone.
+-}
+data TakenFrom = TakenFrom
+    { taDatabase :: !DatabaseName
+    , taAdded :: !(Maybe Text)
+    -- ^ When its engine added it, which tells it from another that has its name.
+    , taProcesses :: !(NonEmpty Text)
+    , taLicence :: !Licence
     }
     deriving (Eq, Show)
 
@@ -767,7 +791,7 @@ checkedRecipe name text = case TOML.decode text of
 
 recipeOf :: RecipeName -> Part -> Checked Recipe
 recipeOf name part =
-    onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks", "exceptions"] <> map kindName entryKinds <> map lkArray lineKinds) part
+    onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks", "exceptions", "taken_from"] <> map kindName entryKinds <> map lkArray lineKinds) part
         *> (recipe `andThen` distinct `andThen` excepted)
   where
     file = recipeFile name
@@ -786,6 +810,7 @@ recipeOf name part =
             <*> (concat <$> traverse (\kind -> partsOf (calledBy "line") (lkArray kind) (lineOf kind)) lineKinds)
             <*> partsOf (calledBy "check") "checks" checkOf
             <*> pure []
+            <*> partsOf (calledBy "database") "taken_from" takenFrom
 
     distinct :: Recipe -> Checked Recipe
     distinct made = refusing (named "lines" [line | LineName line <- map rlName (rcLines made)] <> named "checks" (map ckKey (rcChecks made))) made
@@ -844,6 +869,37 @@ recipeOf name part =
 -- | The lists a process can state of itself.
 entryKinds :: [EntryKind]
 entryKinds = [minBound .. maxBound]
+
+takenFrom :: Part -> Checked TakenFrom
+takenFrom part =
+    onlyKeys ["database", "added", "processes", "licence", "licence_text", "refuses", "attribution", "accept", "usage"] part
+        *> ( TakenFrom . DatabaseName
+                <$> needed textValue "database" part
+                <*> optional textValue "added" part
+                <*> (needed (listValue textValue) "processes" part `andThen` (maybe (failure (ptSays part "processes is empty")) pure . NE.nonEmpty))
+                <*> (keys `andThen` (either (failure . ptSays part) pure . licenceFromKeys))
+           )
+  where
+    keys :: Checked LicenceKeys
+    keys =
+        LicenceKeys
+            <$> optional textValue "licence" part
+            <*> optional verbatim "licence_text" part
+            <*> optional (listValue textValue) "refuses" part
+            <*> optional boolValue "attribution" part
+            <*> optional boolValue "accept" part
+            <*> optional textValue "usage" part
+
+    -- A licence is shown as its author wrote it, blanks included.
+    verbatim :: Reader Text
+    verbatim = \case
+        TOML.String text -> Right text
+        _ -> Left " is not a text"
+
+    boolValue :: Reader Bool
+    boolValue = \case
+        TOML.Boolean b -> Right b
+        _ -> Left " is neither true nor false"
 
 checkOf :: Part -> Checked Check
 checkOf part =

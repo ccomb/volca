@@ -208,7 +208,7 @@ import Database.Manager (
  )
 import Database.Rebuild (Transfer, processKey, resolveProcess)
 import Database.RecipeFile (DatabaseName (..), Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
-import Database.RecipeFrom (Loaded (..), Places (..), Proposal, proposed)
+import Database.RecipeFrom (Loaded (..), OtherDatabase (..), Places (..), Proposal, proposed)
 import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesAsked, RecipesReport (..), Sheet (..), WriteContext (..), planRecipes, readRecipes, sheetOf)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
@@ -1253,14 +1253,21 @@ recipesFrom :: DatabaseManager -> Text -> ProcessesOf -> IO (Either WriteRefusal
 recipesFrom manager dbName asked = do
     units <- getMergedUnitConfig manager
     holding <- loaded dbName
-    source <- traverse loaded (find (/= dbName) (poElsewhere asked))
+    configs <- readTVarIO (dmAvailableDbs manager)
+    source <- traverse (fmap (fmap (originIn configs)) . loaded) (find (/= dbName) (poElsewhere asked))
     pure $ do
         held <- holding
         from <- sequence source
-        first (Malformed . NE.toList) (proposed Places{plHolding = held, plSource = from, plUnits = units} (poProcesses asked))
+        first (Malformed . NE.toList) (proposed Places{plHolding = Loaded (DatabaseName dbName) (ldDatabase held), plSource = from, plUnits = units} (poProcesses asked))
   where
-    loaded :: Text -> IO (Either WriteRefusal Loaded)
-    loaded name = maybe (Left (NotLoaded name)) (Right . Loaded (DatabaseName name) . ldDatabase) <$> getDatabase manager name
+    loaded :: Text -> IO (Either WriteRefusal LoadedDatabase)
+    loaded name = maybe (Left (NotLoaded name)) Right <$> getDatabase manager name
+
+    originIn :: M.Map Text DatabaseConfig -> LoadedDatabase -> OtherDatabase
+    originIn configs held = OtherDatabase{odLoaded = Loaded (DatabaseName (dcName config)) (ldDatabase held), odAdded = dcAdded config, odLicence = licenceOf configs config}
+      where
+        config :: DatabaseConfig
+        config = M.findWithDefault (ldConfig held) (dcName (ldConfig held)) configs
 
 -- | What a model written in this database can buy from: itself, and those of the loaded databases it draws suppliers from.
 writeContext :: DatabaseManager -> Database -> IO WriteContext

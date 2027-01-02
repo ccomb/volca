@@ -58,9 +58,13 @@ licence = "CC-BY-4.0"          # the licence it is published under, by SPDX iden
                                # its text. To refuse more, write an own licence
                                # instead of `licence`:
 # licence_text = "..."         #   its text, shown on its setup
-# refuses = ["download"]       #   inventory | scores | download | results | resell |
-                               #   paid-applications. The engine enforces three:
-                               #   download (export, literature files); inventory
+# refuses = ["download"]       #   inventory | scores | download | modified |
+                               #   results | resell | paid-applications. The engine
+                               #   enforces four:
+                               #   download (export, literature files); modified
+                               #   (sharing a modified version: the export of a
+                               #   copy with changes, or of a database that holds
+                               #   variants made from this one); inventory
                                #   (exchange amounts, supply chain, tree, path to a
                                #   supplier: refused,
                                #   and an activity names its exchanges without

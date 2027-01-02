@@ -2381,8 +2381,8 @@ class Client:
         :attr:`DatabaseInfo.package_refusal` says before asking, or for an
         original whose files cannot travel, which
         :attr:`DatabaseInfo.package_original` says, or for a name no change is
-        signed with; a 403 when the database's
-        ``licence`` refuses downloads.
+        signed with; a 403 when a licence keeps the database from being shared,
+        which :attr:`DatabaseInfo.sharing_refusal` says before asking.
         """
         self._require_wire(154 if include_original else 149, "package_database", engine_hint="0.21.0")
         if without_authors:

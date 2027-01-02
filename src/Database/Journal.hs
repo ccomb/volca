@@ -67,6 +67,7 @@ module Database.Journal (
     Refiling (..),
     flowLineFlow,
     filings,
+    recipeFilesWritten,
     filingTarget,
     HandedOver (..),
     handedOver,
@@ -123,7 +124,7 @@ import Data.Indexing (repeated)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Semigroup (sconcat)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -191,7 +192,7 @@ import Database.Rebuild (
     resolveProcess,
     takenIn,
  )
-import Database.RecipeFile (FlowRow (..), SupplierHome (..), Taken (..), byRecipe, byVariant, refiledBook)
+import Database.RecipeFile (FileName, FlowRow (..), SupplierHome (..), Taken (..), byRecipe, byVariant, refiledBook)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, statedCas, validCas)
@@ -336,6 +337,22 @@ handedOver db targets =
 -- | The resources a journal filed, each with the subcompartment it was filed at, oldest first.
 filings :: [JournalEvent] -> [Refiling]
 filings events = [refiling | Entry{jeOp = Change{changeOp = FlowsEdited flowLines}} <- events, SubcompartmentLine refiling <- flowLines]
+
+-- | The files of recipes that each write of a history left, in order.
+recipeFilesWritten :: [JournalEvent] -> [M.Map FileName Text]
+recipeFilesWritten = mapMaybe (fmap (M.mapMaybe id . rwFiles) . written . changeOp . jeOp)
+  where
+    written :: JournalOp -> Maybe RecipesWritten
+    written = \case
+        RecipesChanged said -> Just said
+        RecipesTransferred transfer -> Just (tnWritten transfer)
+        Created _ -> Nothing
+        Replaced _ _ -> Nothing
+        Deleted _ -> Nothing
+        Edited _ _ -> Nothing
+        ParametersEdited _ -> Nothing
+        FlowsEdited _ -> Nothing
+        ProductsSet _ -> Nothing
 
 {- | The flow that takes the exchanges of a resource filed at a subcompartment:
 the one its database files there under the same name, whatever its case, in

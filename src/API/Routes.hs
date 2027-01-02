@@ -2419,7 +2419,11 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 173: @variants@ and the tool @compare_variants@, in place of the
+(revision 174: the licence of the data that variants were made from, which a
+recipe records as @taken_from@; the @copiedFrom@ and the @sharingRefusal@ of a
+database, which an export and a package answer with a 403; and the permission
+@modified@ of a licence, sharing a modified version;
+revision 173: @variants@ and the tool @compare_variants@, in place of the
 @family@ and the @compare_family@ of revision 171;
 revision 172: @recipes/from@ also takes a process read from the files of the
 database, which stays as it is, and no model adds a process of the name, the
@@ -2869,7 +2873,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 173
+currentWireVersion = 174
 
 getVersion :: AppM Value
 getVersion = do
@@ -4370,7 +4374,7 @@ groupFlowsOf dbManager root method request = runExceptT $ do
     wanted <- withExceptT GroupsMisread (except (readGroups (gmqAttribution request) (gmqGroups request)))
     target <- withExceptT GroupsMisread (except (traverse (groupNamedIn wanted) (gmqGroup request)))
     licence <- liftIO (DM.databaseLicence dbManager (grName root))
-    mapM_ (throwE . GroupsWithheld) (DBHandlers.licenceRefusal ReadInventory (grName root) =<< licence)
+    mapM_ (throwE . GroupsWithheld) (licenceRefusal ReadInventory (grName root) =<< licence)
     GroupSplit{gsSolution = sol, gsParts = parts} <- splitIntoGroups dbManager root wanted
     let collectionName = grCollection root
     let cutoffs = checkedCutoffs sol
@@ -4407,7 +4411,7 @@ groupSubstancesOf :: DatabaseManager -> GroupRoot -> Method -> GroupsRequest -> 
 groupSubstancesOf dbManager root method GroupsRequest{grqAttribution = word, grqGroups = specs} = runExceptT $ do
     wanted <- withExceptT GroupsMisread (except (readGroups word specs))
     licence <- liftIO (DM.databaseLicence dbManager (grName root))
-    mapM_ (throwE . GroupsWithheld) (DBHandlers.licenceRefusal ReadInventory (grName root) =<< licence)
+    mapM_ (throwE . GroupsWithheld) (licenceRefusal ReadInventory (grName root) =<< licence)
     GroupSplit{gsSolution = sol, gsParts = parts} <- splitIntoGroups dbManager root wanted
     keeping <- liftIO ((<>) <$> DM.refusingDatabases dbManager SeeDetailedScores <*> DM.refusingDatabases dbManager ReadInventory)
     (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
@@ -4558,7 +4562,7 @@ groupCandidatesOf dbManager root method GroupCandidatesRequest{gcqAttribution = 
             let (dbName, local) = parseSubRef (RootDb (grName root)) pidText
             loaded <- maybe (throwE (GroupsRefused ("The database " <> dbName <> " of the process to group by is not loaded."))) pure =<< liftIO (DM.getDatabase dbManager dbName)
             licence <- liftIO (DM.databaseLicence dbManager dbName)
-            mapM_ (throwE . GroupsWithheld) (DBHandlers.licenceRefusal SeeDetailedScores dbName =<< licence)
+            mapM_ (throwE . GroupsWithheld) (licenceRefusal SeeDetailedScores dbName =<< licence)
             (_, act) <- withExceptT (GroupsMisread . Service.serviceMessage) (except (Service.resolveScorable (ldDatabase loaded) local))
             pure [(name, Groups.Processes <$> Groups.processFilter criteria) | (name, criteria) <- Groups.candidateCriteria (referenceProductNames (ldDatabase loaded) act) (activityClassification act)]
         CandidateFlow flowIdText -> do

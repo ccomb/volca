@@ -24,6 +24,7 @@ import ILCD.Declarations (Declarations)
 import Types (
     AllocationProperty,
     BlockerReason (..),
+    CopiedFrom,
     Licence,
     ModelTitle,
     Modification,
@@ -124,6 +125,16 @@ data DatabaseStatusAPI = DatabaseStatusAPI
     , dsaSystemModel :: Maybe ModelTitle -- The system model a child was divided by; its default is dsaAllocation
     , dsaSource :: Maybe Text -- The database whose files it reads, when it owns none (a copy, or the parent of a child)
     , dsaLicence :: Licence -- What it is served under, its source's for a copy
+    , dsaCopiedFrom :: Maybe [CopiedFrom]
+    {- ^ The databases its variants were made from, each with its licence: the
+    one it has today, or the one recorded when it is gone. None until the
+    database is loaded, which is when its files are read.
+    -}
+    , dsaSharingRefusal :: Maybe Text
+    {- ^ Why a licence keeps it from being exported or packaged: its own, or
+    that of a database of @copiedFrom@. None when nothing does, and what an
+    unloaded database holds of others is not known.
+    -}
     , dsaRelease :: Maybe Release -- Which published database it is, as its owner declared
     , dsaModification :: Modification -- How its data differs from the files it reads
     , dsaPackageRefusal :: Maybe Text

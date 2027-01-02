@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RecordWildCards #-}
 
 {- |
 Module      : Database.RecipeFrom
@@ -12,6 +13,7 @@ them. What a model cannot state of them is listed.
 module Database.RecipeFrom (
     Places (..),
     Loaded (..),
+    OtherDatabase (..),
     Proposal (..),
     proposed,
 ) where
@@ -25,7 +27,7 @@ import Data.Char (isAlphaNum, isAscii)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.Foldable (asum, toList)
 import Data.Function (on)
-import Data.List (find, mapAccumL, transpose)
+import Data.List (find, mapAccumL, partition, transpose)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
@@ -59,7 +61,7 @@ import UnitConversion (UnitConfig)
 -- | Where the processes are, and where their model is to be written.
 data Places = Places
     { plHolding :: !Loaded
-    , plSource :: !(Maybe Loaded)
+    , plSource :: !(Maybe OtherDatabase)
     -- ^ The database the processes are in, when it is another one.
     , plUnits :: !UnitConfig
     }
@@ -68,6 +70,13 @@ data Places = Places
 data Loaded = Loaded
     { ldName :: !DatabaseName
     , ldHeld :: !Database
+    }
+
+-- | Another database that processes are taken from, with the terms their amounts are held to.
+data OtherDatabase = OtherDatabase
+    { odLoaded :: !Loaded
+    , odAdded :: !(Maybe AddedAt)
+    , odLicence :: !Licence
     }
 
 data Proposal = Proposal
@@ -107,16 +116,16 @@ heldBook = rsBook . dbRecipes . ldHeld . plHolding
 
 -- | The database the processes are in.
 sourceOf :: Places -> Database
-sourceOf places = ldHeld (fromMaybe (plHolding places) (plSource places))
+sourceOf places = ldHeld (maybe (plHolding places) odLoaded (plSource places))
 
 -- | The database the processes are in, as the model names it.
 sourceHome :: Places -> SupplierHome
-sourceHome = maybe Here (In . ldName) . plSource
+sourceHome = maybe Here (In . ldName . odLoaded) . plSource
 
 asked :: Places -> Text -> Checked ByHand
 asked places wanted = case plSource places of
     Nothing -> notMade "start from" (ldHeld (plHolding places)) wanted
-    Just (Loaded (DatabaseName name) db) -> case resolveRow db wanted of
+    Just OtherDatabase{odLoaded = Loaded (DatabaseName name) db} -> case resolveRow db wanted of
         Nothing -> failure (wanted <> ": " <> name <> " holds no such process")
         Just (MadeRow made) -> pure (ByHand (Block.mbProcess made) (Block.mbActivity made))
         Just (WrittenRow (WholeRow _ _)) -> several
@@ -525,6 +534,7 @@ filesOf places variants members = evalState (assembled <$> naming) (S.fromList [
                     <> ["description" .= map syText description | not (null description)]
                     <> [K.fromText (kindName kind) .= M.fromList [(enUnder one, syText (enSaid one)) | one <- toList same] | (kind, same) <- M.toList (groupInOrder [(enOf one, one) | one <- entries])]
                     <> [K.fromText kind .= toList objects | (kind, objects) <- M.toList (groupInOrder [(listOf (lnTarget (laFirst lane)), wrLine one) | (lane, one) <- zip lanes lines'])]
+                    <> ["taken_from" .= map takenSaid taken | let taken = takenFrom places members, not (null taken)]
 
         theProduct :: ProductMade
         theProduct = mbProduct (NE.head members)
@@ -546,6 +556,38 @@ filesOf places variants members = evalState (assembled <$> naming) (S.fromList [
         -- A person may have put the columns in another order.
         extended :: Grid -> Grid
         extended grid = grid{grRows = grRows grid <> [[M.findWithDefault "" column (M.fromList (zip header row)) | column <- grColumns grid] | row <- rows]}
+
+{- | The databases that these processes come from: the one they are in, and for
+those that are variants there, the ones that these were made from.
+-}
+takenFrom :: Places -> NonEmpty Member -> [TakenFrom]
+takenFrom places members = case plSource places of
+    Nothing -> []
+    Just OtherDatabase{odLoaded = Loaded name db, odAdded = added, odLicence = licence} ->
+        together (TakenFrom{taDatabase = name, taAdded = addedText <$> added, taProcesses = processRefText <$> refs, taLicence = licence} : concatMap rcTakenFrom (M.elems recipes))
+      where
+        recipes :: Map RecipeName Recipe
+        recipes = M.restrictKeys (shRecipes (bookSheets (rsBook (dbRecipes db)))) (S.fromList [recipe | (Variant recipe _, ref) <- madeVariants (dbRecipes db), ref `elem` refs])
+  where
+    refs :: NonEmpty ProcessRef
+    refs = memberRef <$> members
+
+    -- Said once for a database and a licence, with the processes of each.
+    together :: [TakenFrom] -> [TakenFrom]
+    together = foldr joined []
+
+    joined :: TakenFrom -> [TakenFrom] -> [TakenFrom]
+    joined one others = case partition (sameSource one) others of
+        (same, apart) -> one{taProcesses = NE.nub (foldl' (<>) (taProcesses one) (map taProcesses same))} : apart
+
+    sameSource :: TakenFrom -> TakenFrom -> Bool
+    sameSource = (==) `on` (\one -> one{taProcesses = NE.singleton ""})
+
+takenSaid :: TakenFrom -> Object
+takenSaid TakenFrom{taDatabase = database, taAdded = added, taProcesses = processes, taLicence = licence} =
+    KM.fromList (["database" .= database, "processes" .= processes] <> catMaybes [("added" .=) <$> added, ("licence" .=) <$> lkId, ("licence_text" .=) <$> lkText, ("refuses" .=) <$> lkRefuses, ("attribution" .=) <$> lkAttribution, ("accept" .=) <$> lkAccept, ("usage" .=) <$> lkUsage])
+  where
+    LicenceKeys{..} = licenceKeys licence
 
 asTable :: Grid -> FileSent
 asTable grid = AsSaid (KM.fromList ["columns" .= grColumns grid, "rows" .= grRows grid])
