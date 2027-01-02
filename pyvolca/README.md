@@ -1366,8 +1366,9 @@ The engine streams the payload as raw bytes. What the export says about
 itself arrives in the ``X-Volca-Export-Report`` response header and is
 surfaced through `warnings`, one `ExportNoteWarning` per
 note with its level (an engine before wire revision 134 sends only
-``X-Volca-Export-Warnings``, surfaced line by line). Raises VolcaError on an HTTP error, a 403 when the
-database's ``licence`` refuses downloads.
+``X-Volca-Export-Warnings``, surfaced line by line). Raises VolcaError on an HTTP error, a 403 when a
+licence keeps the database from being shared:
+`DatabaseInfo.sharing_refusal` says which and why.
 
 ##### `Client.export_method_collection(name: str, fmt: str = 'simapro') -> bytes`
 

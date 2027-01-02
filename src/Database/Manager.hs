@@ -143,6 +143,9 @@ module Database.Manager (
     readDocumentFile,
     databaseLicence,
     sharingRefusal,
+    refusalToShare,
+    copiedFrom,
+    sourcesHeld,
     packagingRefusal,
     releasesRead,
     parentOf,
@@ -2760,6 +2763,10 @@ copiedFrom configs sources =
 package: its own, that of the original whose data it modifies, or that of a
 database its variants were made from. A variant is a modified version of what
 it was made from, so both permissions are asked of each of those.
+
+A copy of a database written from an empty one counts as modified from the
+start: its journal is all of its data, and once a package is unpacked elsewhere
+nothing tells the changes made to the copy from those it came with.
 -}
 refusalToShare :: M.Map Text DatabaseConfig -> DatabaseConfig -> Modification -> [CopiedFrom] -> Maybe Text
 refusalToShare configs config modification sources = asum (own : modified : map taken sources)
@@ -2788,11 +2795,15 @@ removed are still in it, with the amounts they were made of.
 packagingRefusal :: DatabaseManager -> Text -> IO (Either Text (Maybe Text))
 packagingRefusal manager dbName = do
     refused <- sharingRefusal manager dbName
-    configs <- readTVarIO (dmAvailableDbs manager)
-    homes <- traverse editHome (foldMap (toList . journalsCarried configs) (M.lookup dbName configs))
-    events <- traverse Journal.readJournal (catMaybes homes)
-    pure (asum . (refused :) . map removed . copiedFrom configs . foldMap recipeSources . Journal.recipeFilesWritten . concat <$> sequence events)
+    maybe (fmap (asum . map removed) <$> sourcesEver) (pure . Right . Just) refused
   where
+    sourcesEver :: IO (Either Text [CopiedFrom])
+    sourcesEver = do
+        configs <- readTVarIO (dmAvailableDbs manager)
+        homes <- traverse editHome (foldMap (toList . journalsCarried configs) (M.lookup dbName configs))
+        events <- traverse Journal.readJournal (catMaybes homes)
+        pure (copiedFrom configs . foldMap recipeSources . Journal.recipeFilesWritten . concat <$> sequence events)
+
     removed :: CopiedFrom -> Maybe Text
     removed one = (("The history of " <> dbName <> " holds variants made from " <> cfDatabase one <> ", since removed. ") <>) <$> sourceRefusal one
 

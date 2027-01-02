@@ -2262,8 +2262,9 @@ class Client:
         itself arrives in the ``X-Volca-Export-Report`` response header and is
         surfaced through :mod:`warnings`, one :class:`ExportNoteWarning` per
         note with its level (an engine before wire revision 134 sends only
-        ``X-Volca-Export-Warnings``, surfaced line by line). Raises VolcaError on an HTTP error, a 403 when the
-        database's ``licence`` refuses downloads.
+        ``X-Volca-Export-Warnings``, surfaced line by line). Raises VolcaError on an HTTP error, a 403 when a
+        licence keeps the database from being shared:
+        :attr:`DatabaseInfo.sharing_refusal` says which and why.
         """
         fmt_norm = fmt.strip().lower()
         if fmt_norm not in _EXPORT_FORMATS:
